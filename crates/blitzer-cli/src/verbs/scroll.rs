@@ -51,7 +51,7 @@ pub fn run(ctx: &Ctx, a: Args) -> Result<()> {
                 let palette = blitzer_core::theme::Palette::load();
                 let monitors = blitzer_core::hypr::monitors().unwrap_or_default();
                 let clients = blitzer_core::hypr::clients().unwrap_or_default();
-                blitzer_core::capture::select(&plan, &palette, &monitors, &clients, None)?
+                blitzer_core::capture::select(&plan, &palette, &monitors, &clients, None)?.rect
             }
         };
         if ctx.dry_run {

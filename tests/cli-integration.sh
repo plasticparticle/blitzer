@@ -82,8 +82,10 @@ while true; do sleep 0.2; done
 EOF
 chmod +x "$ROOT"/bin/*
 
-echo "== capture"
-out=$("$BLITZER" capture region --json)
+echo "== capture (slurp path)"
+# `--overlay auto` now prefers the native overlay sitting next to the binary,
+# so the slurp cases ask for slurp explicitly instead of relying on absence.
+out=$("$BLITZER" capture region --overlay slurp --json)
 check "capture succeeds"           "$out" '"ok":true'
 check "capture copies"             "$out" '"copied":true'
 check "geometry from slurp"        "$out" '"geometry":{"h":200,"w":300,"x":10,"y":20}'
@@ -94,13 +96,18 @@ png=$(python3 -c "import json,sys;print(json.loads(sys.argv[1]).get('path',''))"
 check "grim got the geometry"      "$(cat "$XDG_RUNTIME_DIR/grim.log")" '-g 10,20 300x200'
 check "clipboard is the png"       "$(od -An -tx1 -N4 "$XDG_RUNTIME_DIR/clipboard.bin" | tr -d ' \n')" '89504e47'
 
-out=$("$BLITZER" capture region --no-save --json)
+out=$("$BLITZER" capture region --overlay slurp --no-save --json)
 check "copy-only leaves no file"   "$out" '"copied":true'
 p=$(python3 -c "import json,sys;print(json.loads(sys.argv[1]).get('path','/nonexistent'))" "$out")
 [[ ! -f $p ]] && ok "temporary capture removed" || bad "temporary capture removed"
 
 out=$("$BLITZER" capture region -g "1,2 30x40" --json)
 check "explicit geometry skips slurp" "$out" '"geometry":{"h":40,"w":30,"x":1,"y":2}'
+
+# The resolver looks beside the running executable, so an uninstalled build
+# drives its own overlay rather than an installed one (or none at all).
+check "auto picks the sibling overlay" "$("$BLITZER" capture region --dry-run --json)" '"selector":"native"'
+check "doctor sees its own binaries"   "$("$BLITZER" doctor --json)" '"found":true,"name":"blitzer-overlay"'
 
 echo "== compat"
 out=$("$BLITZER" capture --compat windows copy --dry-run --json)
@@ -129,6 +136,27 @@ check "idle after stop"            "$("$BLITZER" record status --json)" '"state"
 fails_with "stop when idle errors" not_recording "$BLITZER" record stop --json
 exits 1 "--stop-recording exits nonzero when idle" "$BLITZER" record --compat --stop-recording
 
+echo "== overlay video handoff (V key)"
+cat > "$ROOT/bin/blitzer-overlay" <<'EOF'
+#!/usr/bin/env bash
+cat > "$XDG_RUNTIME_DIR/overlay.stdin" 2>/dev/null
+echo "overlay $*" >> "$XDG_RUNTIME_DIR/overlay.log"
+echo "${BLITZER_TEST_OVERLAY_OUT:-video:5,6 200x100}"
+EOF
+chmod +x "$ROOT/bin/blitzer-overlay"
+export BLITZER_OVERLAY_BIN="$ROOT/bin/blitzer-overlay"
+out=$("$BLITZER" capture region --overlay native --json --no-notify)
+check "V starts a recording instead"  "$out" '"switched_to_video":true'
+check "recording uses the selection"  "$(cat "$XDG_RUNTIME_DIR/gsr.log")" '-w 200x100+5+6'
+"$BLITZER" record stop --json >/dev/null
+# A bare confirmation (no `video:` prefix) must still take a still.
+export BLITZER_TEST_OVERLAY_OUT="7,8 120x90"
+out=$("$BLITZER" capture region --overlay native --json --no-notify)
+unset BLITZER_TEST_OVERLAY_OUT
+check "plain confirm still captures"  "$out" '"geometry":{"h":90,"w":120,"x":7,"y":8}'
+check "and writes a file"             "$out" '"copied":true'
+unset BLITZER_OVERLAY_BIN
+
 echo "== history"
 check "history lists both"         "$("$BLITZER" history --json -n 20)" "$(basename "$mp4")"
 id=$(python3 -c "import json,sys;e=json.load(sys.stdin)['entries'];print(e[0]['id'] if e else 0)" <<<"$("$BLITZER" history --json -n 1)")
@@ -137,6 +165,11 @@ check "tag then search"            "$("$BLITZER" history search invoice --json)"
 check "search miss is empty"       "$("$BLITZER" history search zzzznope --json)" '"entries":[]'
 
 echo "== editor render path"
+if [[ -z ${png:-} || ! -f $png ]]; then
+  png="$ROOT/fallback.png"
+  "$ROOT/bin/grim" -g "0,0 300x200" "$png"
+  bad "earlier capture produced no file; using a stub for the render test"
+fi
 blitz="${png%.png}.blitz"
 python3 - "$png" "$blitz" <<'PY'
 import json, sys, os
@@ -170,8 +203,8 @@ check "menu entries"               "$("$BLITZER" menu-entries --json)" '"exec":"
 fails_with "bad mode → usage error" '"code":"usage"' "$BLITZER" capture nonsense --json
 exits 2 "usage exit code 2" "$BLITZER" capture nonsense
 rm -f "$ROOT/bin/slurp"
-fails_with "missing tool reported" '"code":"tool_missing"' "$BLITZER" capture region --json
-exits 4 "tool_missing exit code 4" "$BLITZER" capture region
+fails_with "missing tool reported" '"code":"tool_missing"' "$BLITZER" capture region --overlay slurp --json
+exits 4 "tool_missing exit code 4" "$BLITZER" capture region --overlay slurp
 
 echo
 printf '%d passed, %d failed\n' "$PASS" "$FAIL"

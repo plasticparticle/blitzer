@@ -1,6 +1,8 @@
 use crate::Ctx;
 use blitzer_core::theme::Palette;
-use blitzer_core::Result;
+use blitzer_core::{Error, Result};
+use clap::CommandFactory;
+use std::path::{Path, PathBuf};
 
 pub fn theme(ctx: &Ctx) -> Result<()> {
     let p = Palette::load();
@@ -80,5 +82,46 @@ pub fn menu_entries(ctx: &Ctx) -> Result<()> {
     ctx.ok("menu-entries", serde_json::json!({"entries": v}), |v| {
         v["entries"].as_array().unwrap().iter().map(|e| format!("{}\t{}", e["label"].as_str().unwrap_or(""), e["exec"].as_str().unwrap_or(""))).collect::<Vec<_>>().join("\n")
     });
+    Ok(())
+}
+
+/// Shell completion script on stdout: `blitzer completions zsh > _blitzer`.
+pub fn completions(shell: clap_complete::Shell) -> Result<()> {
+    let mut cmd = crate::Cli::command();
+    clap_complete::generate(shell, &mut cmd, "blitzer", &mut std::io::stdout());
+    Ok(())
+}
+
+/// Writes `blitzer.1` plus `blitzer-<verb>.1` for every subcommand.
+pub fn man(ctx: &Ctx, dir: PathBuf) -> Result<()> {
+    let cmd = crate::Cli::command();
+    let mut written = vec![];
+    if ctx.dry_run {
+        let mut names = vec!["blitzer.1".to_string()];
+        names.extend(cmd.get_subcommands().map(|s| format!("blitzer-{}.1", s.get_name())));
+        ctx.plan("man", serde_json::json!({ "dir": dir, "pages": names }), &[format!("write {} man pages to {}", names.len(), dir.display())]);
+        return Ok(());
+    }
+    blitzer_core::paths::ensure_dir(&dir)?;
+    write_page(&dir, "blitzer.1", &cmd, &mut written)?;
+    for sub in cmd.get_subcommands() {
+        let name = format!("blitzer-{}.1", sub.get_name());
+        // A subcommand page needs the binary name in its header, or man shows
+        // just the verb (`capture(1)`), which collides with unrelated pages.
+        // clap wants a 'static name; this runs once per process, so leaking a
+        // handful of short strings is cheaper than threading lifetimes through.
+        let page = sub.clone().name(&*format!("blitzer-{}", sub.get_name()).leak());
+        write_page(&dir, &name, &page, &mut written)?;
+    }
+    ctx.ok("man", serde_json::json!({ "dir": dir, "pages": written }), |v| format!("wrote {} man pages to {}", v["pages"].as_array().map(|a| a.len()).unwrap_or(0), v["dir"].as_str().unwrap_or("")));
+    Ok(())
+}
+
+fn write_page(dir: &Path, name: &str, cmd: &clap::Command, written: &mut Vec<String>) -> Result<()> {
+    let mut buf = vec![];
+    clap_mangen::Man::new(cmd.clone()).section("1").manual("blitzer manual").render(&mut buf).map_err(|e| Error::Other(anyhow::anyhow!("render {name}: {e}")))?;
+    let path = dir.join(name);
+    std::fs::write(&path, buf).map_err(|e| Error::io(&path, e))?;
+    written.push(name.to_string());
     Ok(())
 }

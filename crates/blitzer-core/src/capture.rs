@@ -110,6 +110,30 @@ pub struct CapturePlan {
     pub steps: Vec<String>,
 }
 
+/// What the overlay handed back. The native overlay can end a selection in
+/// two ways: confirm it (a still) or press `V` (record this region instead),
+/// so that one gesture decides between photo and video.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Selection {
+    pub rect: Rect,
+    pub video: bool,
+}
+
+impl Selection {
+    pub fn still(rect: Rect) -> Self {
+        Selection { rect, video: false }
+    }
+
+    /// Parses an overlay/slurp line: `x,y wxh`, optionally `video:`-prefixed.
+    pub fn parse(line: &str) -> std::result::Result<Selection, crate::geometry::ParseRectError> {
+        let t = line.trim();
+        match t.strip_prefix("video:") {
+            Some(rest) => Ok(Selection { rect: rest.trim().parse()?, video: true }),
+            None => Ok(Selection::still(t.parse()?)),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct CaptureResult {
     pub path: PathBuf,
@@ -124,15 +148,18 @@ pub struct CaptureResult {
     pub app_class: Option<String>,
     pub title: Option<String>,
     pub monitor: Option<String>,
+    /// The user pressed `V` in the overlay: nothing was captured, and the
+    /// caller should start a recording of `geometry` instead.
+    pub switch_to_video: bool,
     pub warnings: Vec<String>,
 }
 
 pub fn native_overlay_available() -> bool {
-    tools::which("blitzer-overlay").is_some() || std::env::var_os("BLITZER_OVERLAY_BIN").is_some()
+    tools::sibling_binary("blitzer-overlay").is_some()
 }
 
 fn overlay_bin() -> PathBuf {
-    std::env::var_os("BLITZER_OVERLAY_BIN").map(PathBuf::from).or_else(|| tools::which("blitzer-overlay")).unwrap_or_else(|| PathBuf::from("blitzer-overlay"))
+    tools::sibling_binary("blitzer-overlay").unwrap_or_else(|| PathBuf::from("blitzer-overlay"))
 }
 
 pub fn plan(cfg: &Config, req: CaptureRequest) -> Result<CapturePlan> {
@@ -280,21 +307,23 @@ pub fn crop_frozen(frame: &FrozenFrame, geometry: Rect, out: &Path) -> Result<(u
 }
 
 /// Runs the selection overlay and returns the chosen geometry.
-pub fn select(plan: &CapturePlan, palette: &Palette, monitors: &[hypr::Monitor], clients: &[hypr::Client], frozen: Option<&FrozenFrame>) -> Result<Rect> {
-    match plan.selector {
-        Selector::Fixed => plan.geometry.ok_or_else(|| Error::Usage("no geometry".into())),
-        Selector::ActiveWindow => {
-            if let Some(w) = hypr::active_window()? {
-                return Ok(w.rect());
+/// Runs the selection step. Only the native overlay can return `video: true`.
+pub fn select(plan: &CapturePlan, palette: &Palette, monitors: &[hypr::Monitor], clients: &[hypr::Client], frozen: Option<&FrozenFrame>) -> Result<Selection> {
+    let rect = match plan.selector {
+        Selector::Fixed => plan.geometry.ok_or_else(|| Error::Usage("no geometry".into()))?,
+        Selector::ActiveWindow => match hypr::active_window()? {
+            Some(w) => w.rect(),
+            None => {
+                let cp = hypr::cursor_pos()?;
+                hypr::window_at(clients, monitors, cp.x, cp.y).map(|c| c.rect()).ok_or_else(|| Error::Usage("no active window".into()))?
             }
-            let cp = hypr::cursor_pos()?;
-            hypr::window_at(clients, monitors, cp.x, cp.y).map(|c| c.rect()).ok_or_else(|| Error::Usage("no active window".into()))
-        }
-        Selector::FocusedOutput => monitors.iter().find(|m| m.focused).or_else(|| monitors.first()).map(hypr::Monitor::rect).ok_or_else(|| Error::Unsupported("no monitors reported".into())),
-        Selector::AllOutputs => Ok(layout_rect(monitors)),
-        Selector::Slurp => select_slurp(plan, palette, clients, monitors),
-        Selector::Native => select_native(plan, palette, clients, monitors, frozen),
-    }
+        },
+        Selector::FocusedOutput => monitors.iter().find(|m| m.focused).or_else(|| monitors.first()).map(hypr::Monitor::rect).ok_or_else(|| Error::Unsupported("no monitors reported".into()))?,
+        Selector::AllOutputs => layout_rect(monitors),
+        Selector::Slurp => select_slurp(plan, palette, clients, monitors)?,
+        Selector::Native => return select_native(plan, palette, clients, monitors, frozen),
+    };
+    Ok(Selection::still(rect))
 }
 
 /// Snap rectangles: windows (smallest first) then monitors, like Omarchy's
@@ -379,7 +408,7 @@ fn select_slurp(plan: &CapturePlan, palette: &Palette, clients: &[hypr::Client],
     Ok(snap_click(sel, &rects))
 }
 
-fn select_native(plan: &CapturePlan, palette: &Palette, clients: &[hypr::Client], monitors: &[hypr::Monitor], frozen: Option<&FrozenFrame>) -> Result<Rect> {
+fn select_native(plan: &CapturePlan, palette: &Palette, clients: &[hypr::Client], monitors: &[hypr::Monitor], frozen: Option<&FrozenFrame>) -> Result<Selection> {
     let rects = rects_stdin(plan, clients, monitors);
     let mut cmd = Command::new(overlay_bin());
     cmd.arg("--mode").arg(if plan.request.mode == CaptureMode::Smart { "smart" } else { "region" });
@@ -395,12 +424,12 @@ fn select_native(plan: &CapturePlan, palette: &Palette, clients: &[hypr::Client]
         Err(Error::ToolFailed { status: 3, .. }) => return Err(Error::Cancelled),
         Err(Error::ToolMissing { .. }) => {
             log::warn!("blitzer-overlay not found, falling back to slurp");
-            return select_slurp(plan, palette, clients, monitors);
+            return select_slurp(plan, palette, clients, monitors).map(Selection::still);
         }
         Err(e) => return Err(e),
     };
     let s = String::from_utf8_lossy(&out.stdout);
-    s.trim().parse::<Rect>().map_err(|e| Error::Other(anyhow::anyhow!("{e}")))
+    Selection::parse(&s).map_err(|e| Error::Other(anyhow::anyhow!("{e}")))
 }
 
 /// `grim -g` into `out`. Returns image dimensions.
@@ -459,14 +488,25 @@ pub fn execute(cfg: &Config, plan: &CapturePlan) -> Result<CaptureResult> {
         result.warnings.push("hyprpicker not installed: selecting on the live desktop instead of a frozen frame".into());
     }
 
-    let geometry = if plan.selector == Selector::AllOutputs && monitors.is_empty() {
+    let selection = if plan.selector == Selector::AllOutputs && monitors.is_empty() {
         // grim without -g grabs everything.
-        Rect::default()
+        Selection::still(Rect::default())
     } else {
         select(plan, &palette, &monitors, &clients, frozen.as_ref())?
     };
+    let geometry = selection.rect;
     if geometry.is_empty() && plan.selector != Selector::AllOutputs {
         return Err(Error::Cancelled);
+    }
+    if selection.video {
+        // `V` in the overlay: capture nothing, hand the region to the caller
+        // so it can start a recording. Drop the frozen frame first, otherwise
+        // the recording would film a still image of the desktop.
+        drop(frozen);
+        result.geometry = geometry;
+        result.switch_to_video = true;
+        result.duration_ms = t0.elapsed().as_millis() as u64;
+        return Ok(result);
     }
 
     let (w, h) = match &frozen {
@@ -522,7 +562,7 @@ fn run_post_actions(cfg: &Config, plan: &CapturePlan, result: &mut CaptureResult
                 Ok(()) => result.edited = true,
                 Err(e) => result.warnings.push(format!("edit: {e}")),
             },
-            PostAction::Pin => match Command::new(tools::which("blitzer-pin").unwrap_or_else(|| "blitzer-pin".into())).arg(&plan.path).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+            PostAction::Pin => match Command::new(tools::sibling_binary("blitzer-pin").unwrap_or_else(|| "blitzer-pin".into())).arg(&plan.path).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
                 Ok(_) => result.pinned = true,
                 Err(e) => result.warnings.push(format!("pin: {e}")),
             },
@@ -547,10 +587,7 @@ fn run_post_actions(cfg: &Config, plan: &CapturePlan, result: &mut CaptureResult
 pub fn open_editor(editor: &str, file: &Path) -> Result<()> {
     let mut cmd = match editor {
         "internal" | "" => {
-            let bin = std::env::var_os("BLITZER_EDITOR_BIN")
-                .map(PathBuf::from)
-                .or_else(|| tools::which("blitzer-editor"))
-                .ok_or_else(|| Error::ToolMissing { tool: "blitzer-editor".into(), hint: Some("build with the `editor` feature".into()) })?;
+            let bin = tools::require_sibling("blitzer-editor", "build the workspace, or install the blitzer package")?;
             let mut c = Command::new(bin);
             c.arg(file);
             c
@@ -612,6 +649,14 @@ mod tests {
         assert_eq!((w, h), (6, 4));
         let img = image::open(&out).unwrap().to_rgb8();
         assert_eq!(img.get_pixel(0, 0)[0], 40, "crop starts at x=4 in frame pixels");
+    }
+    #[test]
+    fn selection_parsing() {
+        assert_eq!(Selection::parse("10,20 300x200").unwrap(), Selection::still(Rect::new(10, 20, 300, 200)));
+        let v = Selection::parse("video:0,0 640x480").unwrap();
+        assert!(v.video);
+        assert_eq!(v.rect, Rect::new(0, 0, 640, 480));
+        assert!(Selection::parse("video:nonsense").is_err());
     }
     #[test]
     fn click_snaps_to_first_containing_rect() {

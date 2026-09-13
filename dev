@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# blitzer dev runner — run the workspace straight from ./target, no install.
+#
+#   ./dev capture region          any blitzer verb
+#   ./dev editor shot.png         a specific binary (editor|overlay|pin|cam|daemon)
+#   ./dev sandbox capture region  same, but with throwaway config/history/pictures
+#   ./dev watch                   rebuild on every save
+#   ./dev check                   fmt + clippy + every test suite
+#   ./dev bindings                print Hyprland binds pointing at this build
+#   ./dev clean-sandbox           delete the sandbox state
+#
+# Binaries find each other by looking next to themselves, so nothing needs to
+# be on PATH. Add --release to build and run the optimised profile.
+set -euo pipefail
+
+# Everything between the shebang and the first blank comment line is the help.
+usage() { sed -n '2,/^[^#]/p' "${BASH_SOURCE[0]}" | grep '^#' | sed 's/^#\s\?//'; }
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROFILE=debug
+CARGO_ARGS=()
+FEATURES="${BLITZER_FEATURES:-ocr,redact,scroll}"
+SANDBOX=0
+
+while [[ ${1:-} == -* || ${1:-} == sandbox ]]; do
+  case "$1" in
+    --release) PROFILE=release; CARGO_ARGS+=(--release) ;;
+    --no-features) FEATURES="" ;;
+    --features) FEATURES="$2"; shift ;;
+    sandbox) SANDBOX=1 ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "unknown option $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+[[ ${1:-} == sandbox ]] && { SANDBOX=1; shift; }
+
+BIN="$ROOT/target/$PROFILE"
+[[ -n $FEATURES ]] && CARGO_ARGS+=(--features "$(echo "$FEATURES" | sed 's/\([a-z-]*\)/blitzer\/\1/g;s/,/ /g')")
+
+build() { (cd "$ROOT" && cargo build --workspace "${CARGO_ARGS[@]}" "$@"); }
+
+sandbox_env() {
+  local box="$ROOT/.dev-sandbox"
+  mkdir -p "$box"/{config,data,cache,run,Pictures,Videos}
+  export XDG_CONFIG_HOME="$box/config" XDG_DATA_HOME="$box/data" \
+         XDG_CACHE_HOME="$box/cache" XDG_RUNTIME_DIR="$box/run" \
+         OMARCHY_SCREENSHOT_DIR="$box/Pictures" OMARCHY_SCREENRECORD_DIR="$box/Videos"
+  chmod 700 "$box/run"
+  echo "sandbox: $box  (captures land in Pictures/ and Videos/ there)" >&2
+}
+
+cmd="${1:-help}"; shift || true
+
+case "$cmd" in
+  help|"")
+    usage
+    ;;
+
+  editor|overlay|pin|cam|daemon)
+    build
+    [[ $SANDBOX == 1 ]] && sandbox_env
+    exec "$BIN/blitzer-$cmd" "$@"
+    ;;
+
+  watch)
+    command -v cargo-watch >/dev/null || { echo "cargo install cargo-watch" >&2; exit 1; }
+    exec cargo watch -w "$ROOT/crates" -x "build --workspace ${CARGO_ARGS[*]}"
+    ;;
+
+  check)
+    cd "$ROOT"
+    echo "── fmt";     cargo fmt --all --check
+    echo "── clippy";  cargo clippy --workspace --all-features --all-targets -- -D warnings
+    echo "── test";    cargo test --workspace --all-features
+    echo "── build";   cargo build --workspace --all-features
+    echo "── cli";     ./tests/cli-integration.sh
+    echo "── dbus";    command -v dbus-run-session >/dev/null && dbus-run-session -- ./tests/dbus-integration.sh || echo "   (dbus-run-session missing, skipped)"
+    echo "── editor";  ./tests/editor-smoke.sh
+    echo "all green"
+    ;;
+
+  bindings)
+    build >/dev/null
+    cat <<EOF
+# Temporary Hyprland binds for this build. Paste into ~/.config/hypr/bindings.conf,
+# or: hyprctl keyword bind ",PRINT,exec,$BIN/blitzer capture region"
+bindd = , PRINT, blitzer dev screenshot, exec, $BIN/blitzer capture --compat smart
+bindd = ALT, PRINT, blitzer dev record, exec, $BIN/blitzer record --compat
+bindd = SUPER CTRL, PRINT, blitzer dev OCR, exec, $BIN/blitzer ocr region --copy
+EOF
+    ;;
+
+  clean-sandbox)
+    rm -rf "$ROOT/.dev-sandbox" && echo "sandbox removed"
+    ;;
+
+  *)
+    build
+    [[ $SANDBOX == 1 ]] && sandbox_env
+    exec "$BIN/blitzer" "$cmd" "$@"
+    ;;
+esac

@@ -31,7 +31,7 @@ pub fn run(ctx: &Ctx, a: Args) -> Result<()> {
         }
         "run" | "start" => {
             let bin =
-                std::env::var_os("BLITZER_DAEMON_BIN").map(PathBuf::from).or_else(|| tools::which("blitzer-daemon")).ok_or_else(|| Error::ToolMissing { tool: "blitzer-daemon".into(), hint: None })?;
+                tools::require_sibling("blitzer-daemon", "build the workspace, or install the blitzer package")?;
             if ctx.dry_run {
                 ctx.plan("daemon", serde_json::json!({"bin": bin}), &[format!("exec {}", bin.display())]);
                 return Ok(());

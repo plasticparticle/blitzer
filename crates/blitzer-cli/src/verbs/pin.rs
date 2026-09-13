@@ -20,7 +20,7 @@ pub fn run(ctx: &Ctx, a: Args) -> Result<()> {
         Some(f) => f,
         None => blitzer_core::history::HistoryDb::open_default()?.last()?.map(|e| e.path).ok_or_else(|| Error::Usage("no file given and history is empty".into()))?,
     };
-    let bin = std::env::var_os("BLITZER_PIN_BIN").map(PathBuf::from).or_else(|| tools::which("blitzer-pin")).ok_or_else(|| Error::ToolMissing { tool: "blitzer-pin".into(), hint: None })?;
+    let bin = tools::require_sibling("blitzer-pin", "build the workspace, or install the blitzer package")?;
     let mut argv: Vec<String> = vec![file.to_string_lossy().into_owned()];
     if let Some(at) = &a.at {
         argv.extend(["--at".into(), at.clone()]);

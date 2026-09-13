@@ -131,6 +131,23 @@ pub fn build_request(ctx: &Ctx, a: &Args) -> Result<CaptureRequest> {
     Ok(req)
 }
 
+/// Hands a region the overlay selected over to the recorder.
+fn start_recording_of(ctx: &Ctx, geometry: Rect) -> Result<()> {
+    use blitzer_core::record::{self, RecordMode, RecordRequest};
+    if let Some(st) = record::load_state() {
+        return Err(Error::AlreadyRecording(st.final_path));
+    }
+    let mut req = RecordRequest::from_config(&ctx.cfg, RecordMode::Region);
+    req.geometry = Some(geometry);
+    let plan = record::plan(&ctx.cfg, req)?;
+    let st = record::start(&ctx.cfg, &plan)?;
+    crate::dbus_client::announce_record("recording", &st.final_path.to_string_lossy());
+    let mut v = serde_json::to_value(&st)?;
+    v["switched_to_video"] = true.into();
+    ctx.ok("capture", v, |v| format!("recording → {}", v["final_path"].as_str().unwrap_or("")));
+    Ok(())
+}
+
 pub fn run(ctx: &Ctx, a: Args) -> Result<()> {
     let req = build_request(ctx, &a)?;
     let plan = capture::plan(&ctx.cfg, req)?;
@@ -140,6 +157,10 @@ pub fn run(ctx: &Ctx, a: Args) -> Result<()> {
         return Ok(());
     }
     let result = capture::execute(&ctx.cfg, &plan)?;
+    if result.switch_to_video {
+        // The user pressed `V` in the overlay: same gesture, different medium.
+        return start_recording_of(ctx, result.geometry);
+    }
     let history_id = if plan.persistent {
         crate::verbs::record_history(
             ctx,

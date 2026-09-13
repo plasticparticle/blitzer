@@ -153,7 +153,9 @@ impl CaptureIface {
         };
         let mut v = serde_json::to_value(&result).unwrap_or_default();
         v["history_id"] = serde_json::json!(history_id);
-        let path = result.path.to_string_lossy().into_owned();
+        // `V` in the overlay produces no file; callers see switch_to_video
+        // with the geometry and can call Record.Start themselves.
+        let path = if result.switch_to_video { String::new() } else { result.path.to_string_lossy().into_owned() };
         let _ = Self::capture_done(&emitter, &path, &v.to_string()).await;
         Ok((path, to_dict(&v)))
     }
@@ -393,7 +395,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 impl PinIface {
     /// Options: at (s "X,Y"), scale (s or d).
     async fn pin(&self, path: String, options: Options<'_>) -> fdo::Result<u32> {
-        let bin = blitzer_core::tools::which("blitzer-pin").ok_or_else(|| fdo::Error::FileNotFound("blitzer-pin not installed".into()))?;
+        let bin = blitzer_core::tools::sibling_binary("blitzer-pin").ok_or_else(|| fdo::Error::FileNotFound("blitzer-pin not installed".into()))?;
         let mut cmd = std::process::Command::new(bin);
         cmd.arg(&path);
         if let Some(at) = opt_str(&options, "at") {

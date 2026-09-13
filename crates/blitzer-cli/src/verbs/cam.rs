@@ -56,7 +56,7 @@ pub fn run(ctx: &Ctx, a: Args) -> Result<()> {
         ctx.ok("cam", serde_json::json!({"action": "stop", "pid": pid}), |_| String::new());
         return Ok(());
     }
-    let bin = tools::which("blitzer-cam").ok_or_else(|| Error::ToolMissing { tool: "blitzer-cam".into(), hint: Some("webcam PiP is not part of this build; see ARCHITECTURE.md R3".into()) })?;
+    let bin = tools::require_sibling("blitzer-cam", "build the workspace, or install the blitzer package")?;
     let mut argv: Vec<String> = vec![];
     if let Some(d) = &a.device {
         argv.extend(["--device".into(), d.clone()]);

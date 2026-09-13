@@ -369,7 +369,7 @@ pub fn start(cfg: &Config, plan: &RecordPlan) -> Result<RecordingState> {
             creq.freeze = false;
             let cplan = crate::capture::plan(cfg, creq)?;
             let _freeze = if cfg.capture.freeze { crate::capture::Freeze::start() } else { crate::capture::Freeze::none() };
-            let sel = crate::capture::select(&cplan, &palette, &monitors, &clients, None)?;
+            let sel = crate::capture::select(&cplan, &palette, &monitors, &clients, None)?.rect;
             drop(_freeze);
             // A selection that exactly matches a monitor is recorded as that monitor (native res, no scaling).
             match monitors.iter().find(|m| m.rect() == sel) {
@@ -525,7 +525,7 @@ pub fn resume() -> Result<RecordingState> {
 /// screen, not an in-stream composite (ARCHITECTURE.md R3).
 pub fn start_webcam_overlay(cfg: &Config, monitors: &[hypr::Monitor]) -> Option<u32> {
     let device = std::env::var("BLITZER_WEBCAM_DEVICE").ok().or_else(detect_webcam);
-    if let Some(bin) = tools::which("blitzer-cam") {
+    if let Some(bin) = tools::sibling_binary("blitzer-cam") {
         let mut c = Command::new(bin);
         c.args(["--corner", &cfg.record.webcam_corner, "--size", &cfg.record.webcam_size]);
         if let Some(d) = &device {

@@ -65,6 +65,10 @@ pub enum Cmd {
     Config(verbs::config::Args),
     /// Emit menu entries for walker / omarchy-menu.
     MenuEntries,
+    /// Print a shell completion script (bash | zsh | fish | elvish | powershell).
+    Completions { shell: clap_complete::Shell },
+    /// Write roff man pages for every verb into a directory (default: current).
+    Man { dir: Option<PathBuf> },
 }
 
 pub struct Ctx {
@@ -127,6 +131,8 @@ fn main() -> ExitCode {
         Cmd::Doctor => verbs::misc::doctor(&ctx),
         Cmd::Config(a) => verbs::config::run(&ctx, a),
         Cmd::MenuEntries => verbs::misc::menu_entries(&ctx),
+        Cmd::Completions { shell } => verbs::misc::completions(shell),
+        Cmd::Man { dir } => verbs::misc::man(&ctx, dir.unwrap_or_else(|| PathBuf::from("."))),
     };
     match r {
         Ok(()) => ExitCode::SUCCESS,
@@ -150,6 +156,8 @@ fn verb_name(c: &Cmd) -> &'static str {
         Cmd::Doctor => "doctor",
         Cmd::Config(_) => "config",
         Cmd::MenuEntries => "menu-entries",
+        Cmd::Completions { .. } => "completions",
+        Cmd::Man { .. } => "man",
     }
 }
 
