@@ -198,10 +198,16 @@ pub struct Editor {
     pub shadow: bool,
     pub border_radius: f32,
     pub autosave_blitz: bool,
+    /// `annotated` writes `<stem>-annotated.png`; `overwrite` replaces the
+    /// source after moving the original to `<stem>.source.png`.
+    pub export_mode: String,
+    pub copy_on_export: bool,
 }
 impl Default for Editor {
     fn default() -> Self {
         Editor {
+            export_mode: "annotated".into(),
+            copy_on_export: true,
             stroke_width: 6.0,
             font_family: "sans-serif".into(),
             font_size: 28.0,

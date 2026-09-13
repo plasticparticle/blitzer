@@ -41,6 +41,8 @@ colors = ["theme:accent", "#ff5555", "#f1fa8c", "#50fa7b", "#ffffff", "#000000"]
 shadow = false
 border_radius = 0.0
 autosave_blitz = true
+export_mode = "annotated"   # annotated → <stem>-annotated.png | overwrite → original kept as <stem>.source.png
+copy_on_export = true
 
 [history]
 enabled = true
