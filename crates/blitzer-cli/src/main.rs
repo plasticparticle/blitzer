@@ -37,7 +37,7 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Cmd {
-    /// Take a screenshot (region | window | output | screen | smart).
+    /// Take a screenshot (smart | region | pick | window | output | screen).
     Capture(verbs::capture::Args),
     /// Record the screen (start | stop | pause | resume | toggle | status).
     Record(verbs::record::Args),

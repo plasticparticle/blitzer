@@ -145,6 +145,19 @@ so rather than pretending otherwise.
 
 ## 1. Components
 
+### 1.0 Locating our own binaries
+
+Every blitzer binary that spawns another one resolves it through
+`tools::sibling_binary`: the `BLITZER_<NAME>_BIN` override, then **the
+directory of the running executable**, then `PATH`. The middle step is the
+important one. It means a build in `target/debug` drives its own overlay and
+editor rather than an installed copy — a class of bug that is invisible until
+it wastes an afternoon — and it makes running from a checkout need no setup at
+all. `./dev` in the repo root is a thin wrapper over that, with an optional
+sandbox that redirects the XDG directories so development never writes to real
+screenshots, history or config.
+
+
 ```
                     ┌──────────────────────────────────────────────┐
   Hyprland binds    │              blitzer  (CLI, thin)            │
@@ -265,6 +278,8 @@ blitzer config  [init|path|show] [--force]
 blitzer theme   [--json]           # prints the derived palette (debugging)
 blitzer doctor                     # checks every external tool and permission
 blitzer menu-entries               # label<TAB>command pairs for walker / omarchy-menu
+blitzer completions <shell>        # bash | zsh | fish | elvish | powershell
+blitzer man [DIR]                  # roff pages for every verb
 ```
 
 Exit codes: 0 ok, 1 generic error, 2 usage, 3 user cancelled selection,
@@ -400,7 +415,7 @@ with stated limits; **rejected** = not built, with the reason.
 | Arrows, lines, shapes, freehand | native | tiny-skia paths. |
 | Callouts | native | text + tail polygon. |
 | Step tool (auto-numbered) | native | `step` layer with auto-increment. |
-| Text with background box | native | `fontdue`/`cosmic-text` layout. |
+| Text with background box | native | `fontdb` for family resolution, `fontdue` for rasterising; golden tests pin the font file so output is reproducible. |
 | Highlighter | native | multiply-blend stroke. |
 | Blur / pixelate redaction | native | box-blur ×3 (≈ Gaussian) and block average, applied to the source region. |
 | Crop, border, shadow, padding, rounded corners, background | native | canvas properties. |
@@ -416,7 +431,7 @@ with stated limits; **rejected** = not built, with the reason.
 | Redaction assist (emails/tokens) | native (feature `redact`) | Regex over OCR word boxes → proposed `pixelate` layers. |
 | Redaction assist (faces) | rejected | Needs ONNX model + runtime; too heavy for this iteration. |
 | Scrolling capture (generic) | **experimental** (feature `scroll`) | `ydotool` wheel + repeated capture + normalised cross-correlation stitch in pure Rust. Requires `ydotoold`. |
-| Full-page browser capture | native (feature `scroll`) | Chromium CDP `Page.captureScreenshot{captureBeyondViewport}`; Firefox `--screenshot`. The recommended path. |
+| Full-page browser capture | composed (feature `scroll`) | Headless `chromium --screenshot` with a tall `--window-size`, or `firefox --screenshot`, then the blank tail is trimmed. Chromium clips past 16384 px, which is reported rather than hidden. A CDP client would lift that cap at the cost of a websocket stack; not worth it yet. The recommended path all the same. |
 | Panoramic capture | rejected | Same problem as scrolling, horizontally; no demand signal. |
 | Templates / combine images | rejected | Non-goal (asset stores); `image` layer covers ad-hoc composition. |
 | Cloud sharing, accounts | rejected | Non-goal. `share.command` runs any user upload script and gets the URL back. |
