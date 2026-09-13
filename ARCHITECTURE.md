@@ -455,6 +455,7 @@ What runs, and what it actually proves:
 | Golden image | `cargo test -p blitzer-annotate` | the renderer, byte-exactly. Four fixtures under `crates/blitzer-annotate/tests/golden/` cover shapes, redaction effects, canvas crop/padding/shadow/border, and text/steps/callouts. Text tests pin `BLITZER_FONT_FILE` so they do not depend on the runner's fonts; on mismatch the actual PNG is written to `tests/golden/actual/` and uploaded by CI. Regenerate with `BLITZER_UPDATE_GOLDEN=1`. |
 | CLI end-to-end | `tests/cli-integration.sh` | 40 assertions with grim, slurp, wl-copy, pkill and gpu-screen-recorder replaced by stubs that record their invocation: argument construction, the whole recording state machine (start → pause → resume → stop, double-start refusal, stop-when-idle), Waybar signalling, history and search, the `.blitz` render path including an unknown layer kind, `--json` shapes, and every documented exit code. |
 | D-Bus | `dbus-run-session -- tests/dbus-integration.sh` | 15 assertions against a live daemon on a private session bus: the four interfaces, signals, properties, that a state change made by the *CLI* still reaches D-Bus subscribers as `StateChanged` + `PropertiesChanged`, and that a missing tool surfaces as a D-Bus error. |
+| Editor startup | `tests/editor-smoke.sh` | that `blitzer-editor` constructs its whole window — header bar, tool group, colour swatches, CSS provider, gestures, canvas — against a real GDK backend (`broadway`, which needs no display server), survives, logs no GTK criticals, and exits on SIGTERM. It does *not* click anything. |
 | Packaging | CI `package` job | the PKGBUILD sources cleanly, leads its `pkgdesc` with the search terms, and declares the dependencies it needs. |
 
 `.github/workflows/ci.yml` runs all of the above on every push. It also has a
@@ -481,7 +482,7 @@ encoding. The per-crate READMEs of `blitzer-overlay`, `blitzer-pin`,
 | `blitzer` CLI — every verb with `--json` and `--dry-run` | done, integration-tested |
 | `blitzer-daemon` — `org.omarchy.Blitzer` with Capture/Record/History/Pin | done, integration-tested |
 | `blitzer-overlay` — sctk layer-shell selection: frozen frame, window snapping, hover highlight, keyboard nudging, size label, multi-output | compiles; **runtime untested** (no compositor here) |
-| `blitzer-editor` — GTK4/libadwaita: 14 tools, undo/redo, crop, zoom, `.blitz` save, PNG export, clipboard, theme-derived styling | compiles; **runtime untested** (no display here) |
+| `blitzer-editor` — GTK4/libadwaita: 14 tools, undo/redo, crop, zoom, `.blitz` save, PNG export, clipboard, theme-derived styling | headless export and window construction verified (see §8); **interaction untested** (no display here) |
 | `blitzer-pin` — floating always-on-top preview, drag, zoom, copy, open | compiles; **runtime untested** |
 | `blitzer-cam` — webcam picture-in-picture as a layer-shell surface, v4l2 via ioctl | compiles; **runtime untested** (no camera here). YUYV only; `ffplay` fallback for anything else, as Omarchy does today |
 | `ocr`, `redact`, `scroll` | behind Cargo features. OCR, PII detection and browser full-page capture are complete; generic scrolling capture is experimental and refuses to run unless enabled in the config |
@@ -491,10 +492,11 @@ encoding. The per-crate READMEs of `blitzer-overlay`, `blitzer-pin`,
 
 Stated plainly rather than left to be discovered:
 
-- **No runtime verification of any GUI.** Four of six binaries have never
-  been executed against a compositor. Expect first-run bugs in the overlay's
-  coordinate handling on scaled or multi-monitor layouts, and in the
-  editor's popover lifecycle.
+- **Almost no runtime verification of the GUIs.** The editor is known to
+  start and construct its UI; nothing has ever *clicked* anything, and the
+  overlay, pin and cam binaries have never run against a compositor at all.
+  Expect first-run bugs in the overlay's coordinate handling on scaled or
+  multi-monitor layouts, and in the editor's popover lifecycle.
 - **HiDPI in the overlay and pin.** Both draw at logical size with buffer
   scale 1, so on a 2× display they are upscaled by the compositor. The
   capture itself is unaffected (grim works in layout coordinates and the

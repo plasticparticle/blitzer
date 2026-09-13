@@ -48,6 +48,10 @@ jobs:
           sudo apt-get install -y --no-install-recommends ffmpeg
           cargo build --workspace --all-features
           ./tests/cli-integration.sh
+      - name: Editor startup (broadway, no display server)
+        run: |
+          sudo apt-get install -y --no-install-recommends libgtk-4-bin
+          ./tests/editor-smoke.sh
 
   # D-Bus surface under a private session bus. No compositor needed.
   dbus:

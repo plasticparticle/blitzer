@@ -20,8 +20,8 @@
 //! `ffplay`, which has a full ffmpeg decoder behind it).
 
 use anyhow::{anyhow, bail, Context, Result};
-use std::ffi::OsStrExt as _;
 use std::fmt;
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 
 // ---------------------------------------------------------------------------
@@ -53,10 +53,13 @@ const VIDIOC_STREAMON: u64 = 0x4004_5612;
 const VIDIOC_STREAMOFF: u64 = 0x4004_5613;
 
 /// `_IOC` encoding, used by the tests to re-derive the constants above.
+#[cfg(test)]
 const fn ioc(dir: u64, nr: u64, size: u64) -> u64 {
     (dir << 30) | (size << 16) | (0x56 << 8) | nr
 }
+#[cfg(test)]
 const IOC_WRITE: u64 = 1;
+#[cfg(test)]
 const IOC_READ: u64 = 2;
 
 pub const V4L2_CAP_VIDEO_CAPTURE: u32 = 0x0000_0001;
@@ -623,14 +626,6 @@ impl Camera {
 
     pub fn height(&self) -> u32 {
         self.height
-    }
-
-    pub fn card(&self) -> &str {
-        &self.card
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
     }
 
     pub fn as_raw_fd(&self) -> libc::c_int {

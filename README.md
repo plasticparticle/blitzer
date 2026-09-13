@@ -86,6 +86,12 @@ history) and `blitzer-annotate` (layer model, deterministic tiny-skia
 renderer) carry no GUI toolkit, so both are unit- and golden-tested without a
 display.
 
+**Status:** the libraries and the CLI are tested end to end (unit, golden
+image, stubbed-tool CLI runs, a live D-Bus session, editor startup). The
+Wayland surfaces — overlay, pin, webcam — compile but have never run against
+a compositor, because there is none in the environment this was built in.
+ARCHITECTURE.md §8 says exactly what is proven and §10 lists the gaps.
+
 Read [ARCHITECTURE.md](ARCHITECTURE.md) for the component diagram, the data
 formats, the D-Bus and CLI surface, a feature-by-feature comparison against
 commercial capture suites (native / composed / degraded / rejected, with
