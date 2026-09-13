@@ -12,8 +12,7 @@ Hyprland IPC, Waybar signals, the active theme) rather than replacing it.
 
 ## What it is, in Omarchy terms
 
-Omarchy has no plugin system, so this is not a plugin. It is a package plus a
-setup script that hooks into the seams Omarchy leaves for users:
+
 
 | Seam | How blitzer uses it |
 |---|---|
