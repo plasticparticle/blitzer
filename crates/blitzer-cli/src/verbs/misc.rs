@@ -76,7 +76,7 @@ pub fn menu_entries(ctx: &Ctx) -> Result<()> {
         ("Stop recording", "blitzer record stop"),
         ("Pause/resume recording", "blitzer record pause"),
         ("Edit last capture", "blitzer edit"),
-        ("History", "blitzer history"),
+        ("History", "blitzer history --gui"),
     ];
     let v: Vec<serde_json::Value> = entries.iter().map(|(l, c)| serde_json::json!({"label": l, "exec": c})).collect();
     ctx.ok("menu-entries", serde_json::json!({"entries": v}), |v| {

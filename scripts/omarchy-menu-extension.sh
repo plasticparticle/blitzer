@@ -11,7 +11,7 @@ show_capture_menu() {
   *Text*) blitzer ocr region --copy ;;
   *Pin*) blitzer pin ;;
   *Edit*) blitzer edit ;;
-  *History*) blitzer history ;;
+  *History*) blitzer history --gui ;;
   *Color*) pkill hyprpicker || hyprpicker -a ;;
   *) back_to show_trigger_menu ;;
   esac

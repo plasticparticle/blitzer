@@ -12,6 +12,9 @@ pub struct Args {
     /// With `rm`: also delete the file(s) from disk.
     #[arg(long)]
     pub delete_file: bool,
+    /// Open the thumbnail gallery instead of printing to stdout.
+    #[arg(long)]
+    pub gui: bool,
 }
 
 fn id_arg(words: &[String], i: usize) -> Result<i64> {
@@ -36,6 +39,9 @@ fn fmt_entry(e: &serde_json::Value) -> String {
 }
 
 pub fn run(ctx: &Ctx, a: Args) -> Result<()> {
+    if a.gui {
+        return gallery(ctx);
+    }
     let sub = a.words.first().map(String::as_str).unwrap_or("list");
     if ctx.dry_run {
         ctx.plan("history", serde_json::json!({"subcommand": sub, "args": a.words}), &[format!("open {}", blitzer_core::paths::history_db().display())]);
@@ -96,5 +102,23 @@ pub fn run(ctx: &Ctx, a: Args) -> Result<()> {
         }
         other => return Err(Error::Usage(format!("unknown history subcommand `{other}`"))),
     }
+    Ok(())
+}
+
+/// Opens the editor's thumbnail gallery.
+fn gallery(ctx: &Ctx) -> Result<()> {
+    let bin = blitzer_core::tools::require_sibling("blitzer-editor", "build the workspace, or install the blitzer package")?;
+    if ctx.dry_run {
+        ctx.plan("history", serde_json::json!({ "bin": bin, "args": ["--gallery"] }), &[format!("{} --gallery", bin.display())]);
+        return Ok(());
+    }
+    let child = std::process::Command::new(&bin)
+        .arg("--gallery")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| Error::Other(anyhow::anyhow!("spawn gallery: {e}")))?;
+    ctx.ok("history", serde_json::json!({ "gallery": true, "pid": child.id() }), |_| String::new());
     Ok(())
 }

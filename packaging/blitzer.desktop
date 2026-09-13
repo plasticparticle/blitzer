@@ -41,6 +41,6 @@ Name[de]=Letzte Aufnahme bearbeiten
 Exec=blitzer edit
 
 [Desktop Action History]
-Name=History
-Name[de]=Verlauf
-Exec=blitzer history
+Name=Browse captures
+Name[de]=Aufnahmen durchsehen
+Exec=blitzer history --gui

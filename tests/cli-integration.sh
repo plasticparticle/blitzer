@@ -196,6 +196,8 @@ assert (w,h)==(316,216), (w,h)
 print('  \033[32mok\033[0m   crop+padding size %dx%d'%(w,h))
 " || bad "export dimensions"
 
+check "history --gui launches the gallery" "$("$BLITZER" history --gui --dry-run --json)" '"--gallery"'
+
 echo "== misc"
 check "doctor json"                "$("$BLITZER" doctor --json)" '"verb":"doctor"'
 check "theme falls back"           "$("$BLITZER" theme --json)" '"source":"builtin"'

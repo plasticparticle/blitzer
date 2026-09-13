@@ -30,8 +30,7 @@ pub fn run(ctx: &Ctx, a: Args) -> Result<()> {
             Ok(())
         }
         "run" | "start" => {
-            let bin =
-                tools::require_sibling("blitzer-daemon", "build the workspace, or install the blitzer package")?;
+            let bin = tools::require_sibling("blitzer-daemon", "build the workspace, or install the blitzer package")?;
             if ctx.dry_run {
                 ctx.plan("daemon", serde_json::json!({"bin": bin}), &[format!("exec {}", bin.display())]);
                 return Ok(());
