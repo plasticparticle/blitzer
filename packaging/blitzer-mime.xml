@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-blitzer-project">
+    <comment>blitzer annotation project</comment>
+    <comment xml:lang="de">blitzer-Annotationsprojekt</comment>
+    <!-- A .blitz file is JSON that references a sibling image; the pixels are
+         never inside it. Matching on the version key keeps it from claiming
+         every JSON file on the system. -->
+    <glob pattern="*.blitz"/>
+    <sub-class-of type="application/json"/>
+    <magic priority="60">
+      <match type="string" value="{&quot;blitz&quot;" offset="0:64"/>
+      <match type="string" value="{ &quot;blitz&quot;" offset="0:64"/>
+    </magic>
+    <icon name="blitzer"/>
+  </mime-type>
+</mime-info>

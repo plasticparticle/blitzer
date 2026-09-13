@@ -1,0 +1,22 @@
+[Desktop Entry]
+Type=Application
+Name=blitzer Editor
+GenericName=Screenshot Annotation
+GenericName[de]=Bildschirmfoto-Annotation
+Comment=Annotate a capture without destroying the original
+Comment[de]=Aufnahme annotieren, ohne das Original zu zerstören
+Exec=blitzer-editor %f
+TryExec=blitzer-editor
+Icon=blitzer
+Terminal=false
+Categories=Graphics;RasterGraphics;2DGraphics;
+Keywords=annotate;screenshot;markup;blitz;annotieren;
+MimeType=application/x-blitzer-project;image/png;
+StartupNotify=true
+# The gallery is the same binary with no document; keep it discoverable.
+Actions=Gallery;
+
+[Desktop Action Gallery]
+Name=Browse captures
+Name[de]=Aufnahmen durchsehen
+Exec=blitzer-editor --gallery

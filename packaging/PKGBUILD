@@ -63,6 +63,8 @@ package() {
     install -Dm755 "target/release/$bin" "$pkgdir/usr/bin/$bin"
   done
   install -Dm644 packaging/blitzer.desktop "$pkgdir/usr/share/applications/blitzer.desktop"
+  install -Dm644 packaging/blitzer-editor.desktop "$pkgdir/usr/share/applications/blitzer-editor.desktop"
+  install -Dm644 packaging/blitzer-mime.xml "$pkgdir/usr/share/mime/packages/blitzer.xml"
   install -Dm644 packaging/org.omarchy.Blitzer.metainfo.xml "$pkgdir/usr/share/metainfo/org.omarchy.Blitzer.metainfo.xml"
   install -Dm644 packaging/org.omarchy.Blitzer.service "$pkgdir/usr/share/dbus-1/services/org.omarchy.Blitzer.service"
   install -Dm644 packaging/blitzer-daemon.service "$pkgdir/usr/lib/systemd/user/blitzer-daemon.service"
