@@ -52,7 +52,8 @@ The fastest path from `git clone` to a screenshot on your clipboard. No
 ```sh
 git clone https://github.com/plasticparticle/blitzer
 cd blitzer
-cargo build --workspace          # ~2 min cold, coffee-free thereafter
+cargo build --workspace          # a few minutes cold; the gtk4 bindings
+                                 # dominate. Incremental builds are seconds.
 ./dev capture region
 ```
 
@@ -164,9 +165,9 @@ it non-destructive, all of it still there when you reopen the file.
 **Find.**
 
 ```sh
-blitzer history                 # recent captures
+blitzer history --gui           # thumbnails, search, right-click actions
+blitzer history                 # the same, as text, for scripts
 blitzer history search invoice  # titles, apps, tags — and OCR'd text
-blitzer history tag 42 work
 blitzer ocr region --copy       # grab text off the screen
 ```
 
@@ -208,7 +209,7 @@ why the interesting parts can be tested without a screen.
 | `blitzer-daemon` | `org.omarchy.Blitzer` on D-Bus, with signals, for Waybar and scripts |
 | `blitzer-overlay` | the selection overlay: layer-shell, frozen frame, window snapping |
 | `blitzer-editor` | the annotation editor, GTK4 and libadwaita |
-| `blitzer-pin` | a capture, floating on top, out of your way |
+| `blitzer-pin` | a capture, floating on top, click-through when you press `x` |
 | `blitzer-cam` | webcam picture-in-picture for recordings |
 
 The renderer is `tiny-skia` rather than cairo, on purpose: it is deterministic,
@@ -256,7 +257,9 @@ works, which is why it is the recommended path and the experimental one is not.
 **The webcam overlay** is a floating window that the recorder happens to film,
 not a layer composited into the video stream. With hardware-encoded capture
 there is no third option that is not a rewrite of the encoder. It is a nicer
-window than the `ffplay` one, and that is the whole of the improvement.
+window than the `ffplay` one — it reads the camera itself, YUYV or MJPEG, and
+splices in the Huffman tables that most webcams leave out — but it is still a
+window, and that is the whole of the improvement.
 
 And the part that matters most: this was built in an environment with no
 Wayland compositor. The libraries, the CLI and the D-Bus service are tested

@@ -18,7 +18,7 @@ Option dictionaries are `a{sv}`; keys mirror the CLI flags.
 
 | Member | Signature | Notes |
 |---|---|---|
-| `Capture(a{sv} options) → (s path, a{sv} result)` | options: `mode` s (smart, region, window, output, screen), `delay` u ms, `cursor` s (auto, include, exclude), `copy`/`edit`/`pin`/`share`/`save` b, `out` s, `geometry` s (`x,y wxh`), `notify` b | Blocks until the user has selected. Errors: `org.freedesktop.DBus.Error.Failed` "cancelled", `FileNotFound` for a missing tool. |
+| `Capture(a{sv} options) → (s path, a{sv} result)` | options: `mode` s (smart, region, pick, window, output, screen), `delay` u ms, `cursor` s (auto, include, exclude), `overlay` s (auto, native, slurp), `freeze` b, `copy`/`edit`/`pin`/`share`/`save` b, `out` s, `geometry` s (`x,y wxh`), `notify` b | Blocks until the user has selected. Errors: `org.freedesktop.DBus.Error.Failed` "cancelled", `FileNotFound` for a missing tool. A result whose `switch_to_video` is true means the user pressed `V` in the overlay: no file was written and `geometry` holds the region they want recorded — call `Record.Start` with it. |
 | `Announce(s path, s result_json)` | | Used by the CLI after an in-process capture; re-emits `CaptureDone`. |
 | signal `CaptureDone(s path, s result_json)` | | `result_json` is the same object `blitzer capture --json` prints. |
 

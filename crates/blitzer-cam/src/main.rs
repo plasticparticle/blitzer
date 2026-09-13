@@ -21,6 +21,7 @@
 //! the signal `blitzer-core::record::start_webcam_overlay` needs to fall back
 //! to `ffplay`.
 
+mod mjpeg;
 mod v4l2;
 
 use anyhow::{Context, Result};
@@ -630,9 +631,33 @@ impl ProvidesRegistryState for Cam {
 // main
 // ---------------------------------------------------------------------------
 
+/// One `--list-devices` line: path, card name, then the formats the device
+/// offers with the one blitzer-cam would negotiate marked `*`.
+///
+/// The formats are the whole point of the listing now that there are two
+/// usable ones: a user whose camera shows `MJPG*` knows it works and pays for
+/// a JPEG decode, and one whose camera shows only `H264` knows why the overlay
+/// fell back to `ffplay`.
+fn device_line(d: &v4l2::DeviceInfo) -> String {
+    let chosen = v4l2::preferred_formats(&d.formats).first().copied();
+    let formats = if d.formats.is_empty() {
+        "no formats reported".to_string()
+    } else {
+        d.formats
+            .iter()
+            .map(|f| {
+                let star = if chosen.is_some_and(|c| c.fourcc() == f.fourcc) { "*" } else { "" };
+                format!("{f}{star}")
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    format!("{}\t{}\t{formats}", d.path.display(), d.card)
+}
+
 fn list_devices() -> ExitCode {
     for d in v4l2::list_capture_devices() {
-        println!("{}\t{}", d.path.display(), d.card);
+        println!("{}", device_line(&d));
     }
     ExitCode::SUCCESS
 }
@@ -809,6 +834,40 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
     use tiny_skia::Point;
+
+    fn dev(path: &str, codes: &[&str]) -> v4l2::DeviceInfo {
+        v4l2::DeviceInfo {
+            path: PathBuf::from(path),
+            card: "Integrated Camera".into(),
+            formats: codes
+                .iter()
+                .map(|c| {
+                    let b: [u8; 4] = c.as_bytes().try_into().unwrap();
+                    v4l2::OfferedFormat { fourcc: v4l2::fourcc(b), description: format!("{c} desc") }
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn list_devices_reports_formats_and_marks_the_one_we_would_use() {
+        // Tab-separated, so the first two columns are what they always were.
+        let line = device_line(&dev("/dev/video0", &["YUYV", "MJPG"]));
+        let cols: Vec<&str> = line.split('\t').collect();
+        assert_eq!(cols[0], "/dev/video0");
+        assert_eq!(cols[1], "Integrated Camera");
+        assert_eq!(cols[2], "YUYV (YUYV desc)*, MJPG (MJPG desc)");
+
+        // MJPEG-only: usable, and the star says so.
+        assert_eq!(device_line(&dev("/dev/video2", &["MJPG"])).split('\t').nth(2), Some("MJPG (MJPG desc)*"));
+        // Nothing we can decode: formats listed, nothing starred, which is the
+        // explanation for the exit 4.
+        let unusable = device_line(&dev("/dev/video3", &["H264"]));
+        assert!(unusable.ends_with("H264 (H264 desc)"), "{unusable}");
+        assert!(!unusable.contains('*'));
+        // A driver that answers no ENUM_FMT at all.
+        assert!(device_line(&dev("/dev/video4", &[])).ends_with("no formats reported"));
+    }
 
     #[test]
     fn size_presets_match_record_rs() {

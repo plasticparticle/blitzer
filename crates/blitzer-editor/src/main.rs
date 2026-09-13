@@ -51,8 +51,9 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    // `--gallery`, or no file at all, means the gallery.
-    let document = args.file.filter(|_| !args.gallery);
+    // No file (with or without `--gallery`, which clap keeps exclusive with it)
+    // means the gallery.
+    let document = args.file;
     if let Some(file) = &document {
         // Cheap pre-flight so a typo still fails on the command line rather
         // than inside a dialog. Everything else is reported from `activate`.

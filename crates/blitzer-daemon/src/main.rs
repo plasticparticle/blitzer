@@ -96,9 +96,12 @@ struct CaptureIface(Shared);
 
 #[interface(name = "org.omarchy.Blitzer.Capture")]
 impl CaptureIface {
-    /// Options: mode (s), delay (u ms), cursor (s auto|include|exclude),
-    /// copy (b), edit (b), pin (b), save (b), out (s), geometry (s "x,y wxh"),
-    /// notify (b). Returns the path and a result dict.
+    /// Options: mode (s smart|region|pick|window|output|screen), delay (u ms),
+    /// cursor (s auto|include|exclude), overlay (s auto|native|slurp),
+    /// freeze (b), copy/edit/pin/share/save (b), out (s),
+    /// geometry (s "x,y wxh"), notify (b). Returns the path and a result dict.
+    /// A result with `switch_to_video` true means the user pressed `V`: no
+    /// file was written, and `geometry` is the region to record.
     async fn capture(&self, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>, options: Options<'_>) -> fdo::Result<(String, HashMap<String, OwnedValue>)> {
         let cfg = self.0.cfg();
         let mode: CaptureMode = opt_str(&options, "mode").unwrap_or_default().parse().map_err(dbus_err)?;
@@ -116,8 +119,19 @@ impl CaptureIface {
         if let Some(o) = opt_str(&options, "out") {
             req.out = Some(o.into());
         }
+        if let Some(o) = opt_str(&options, "overlay") {
+            req.overlay = match o.as_str() {
+                "native" => blitzer_core::config::OverlayKind::Native,
+                "slurp" => blitzer_core::config::OverlayKind::Slurp,
+                "auto" => blitzer_core::config::OverlayKind::Auto,
+                other => return Err(fdo::Error::InvalidArgs(format!("overlay `{other}`: expected auto|native|slurp"))),
+            };
+        }
         if let Some(g) = opt_str(&options, "geometry") {
             req.geometry = Some(g.parse().map_err(|e: blitzer_core::geometry::ParseRectError| fdo::Error::InvalidArgs(e.to_string()))?);
+        }
+        if let Some(d) = opt_bool(&options, "freeze") {
+            req.freeze = d;
         }
         if let Some(n) = opt_bool(&options, "notify") {
             req.notify = n;

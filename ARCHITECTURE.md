@@ -394,17 +394,17 @@ with stated limits; **rejected** = not built, with the reason.
 
 | Feature class (commercial suite) | Status | How / why |
 |---|---|---|
-| All-in-one capture (image or video from one entry) | native | `blitzer capture smart` + `record toggle`; single overlay, `V` switches to video. |
+| All-in-one capture (image or video from one entry) | native | One overlay decides both: confirm the region for a still, or press `V` and the same rectangle becomes a recording. The overlay prints a `video:`-prefixed geometry and the caller starts the recorder. Native overlay only — `slurp` has no such key. |
 | Region / window / fullscreen / monitor | native + composed | Overlay (native or slurp) + `grim`; window rects from `hyprctl`. |
 | Window snapping during selection | native | `hyprctl clients -j` rects; snapped in overlay / `slurp -r`. |
 | Frozen-screen selection | native + composed | Native overlay shows a `grim` frame and crops from it (what you saw is what you get); the slurp path uses `hyprpicker -r -z` like Omarchy. |
 | Delay timer | native | `--delay`; countdown notification. |
 | Cursor include/exclude | native | `grim -c` to include; excluding relies on grim's default, with a `cursor:no_hardware_cursors` guard only when forced. |
 | Copy / save / annotate / pin instant actions | native | Post-capture actions in config and flags. |
-| Pin to screen ("Capture Window stays on top") | native | `blitzer-pin`, layer-shell overlay layer, scroll to zoom, click-through toggle. |
+| Pin to screen ("Capture Window stays on top") | native | `blitzer-pin`, layer-shell top layer, drag to move, scroll to zoom, `x` for click-through (an empty input region), `c` to copy, `o` to edit. |
 | Video recording region/window/screen | composed | `gpu-screen-recorder` (default) or `wf-recorder`. |
 | Mic + system audio mix | composed | gsr `-a "default_output\|default_input" -ac aac` (PipeWire), as Omarchy does. wf-recorder: single source. |
-| Webcam overlay | **degraded** | `blitzer-cam`: a layer-shell PiP surface recorded as part of the screen (see R3), falling back to Omarchy's own `ffplay` window when the camera is not YUYV. No in-stream composite. |
+| Webcam overlay | **degraded** | `blitzer-cam`: a layer-shell PiP surface recorded as part of the screen (see R3). Captures v4l2 directly, YUYV preferred and MJPEG decoded (with the standard Huffman tables spliced in, which most UVC cameras omit). Falls back to Omarchy's `ffplay` window only for formats neither of those covers. No in-stream composite. |
 | Pause / resume recording | composed / degraded | gsr: `SIGUSR2` toggles pause. wf-recorder: not supported → reported. |
 | GIF output | composed | Record MP4, then `ffmpeg palettegen/paletteuse`; or gsr `-c gif` when available. |
 | MP4 h264 / hevc / av1 | composed | gsr `-k h264|hevc|av1`. |
@@ -424,7 +424,7 @@ with stated limits; **rejected** = not built, with the reason.
 | Smart eraser / "Simplify" | native (basic) | `fill-remove`: fills region with median colour sampled from its edges. Not content-aware inpainting. |
 | Smart move (move elements, backfill) | rejected | Requires inpainting; no local model in scope. |
 | Stamps / sticker library | degraded | `image` layer from any PNG; no bundled asset store (non-goal). |
-| Capture history / library | native | SQLite + thumbnails; `history` verb; editor gallery. |
+| Capture history / library | native | SQLite + thumbnails; the `history` verb for scripts, and a thumbnail gallery in the editor (`blitzer history --gui`) with live search, context actions and an empty state. |
 | Tags, search | native | tags table, FTS5 over title/app/OCR. |
 | Grab text (OCR) | composed (feature `ocr`) | `tesseract` CLI; region or file; to clipboard. |
 | OCR index of all captures | native, **off by default** | privacy: opt-in. |
@@ -470,7 +470,7 @@ What runs, and what it actually proves:
 | Golden image | `cargo test -p blitzer-annotate` | the renderer, byte-exactly. Four fixtures under `crates/blitzer-annotate/tests/golden/` cover shapes, redaction effects, canvas crop/padding/shadow/border, and text/steps/callouts. Text tests pin `BLITZER_FONT_FILE` so they do not depend on the runner's fonts; on mismatch the actual PNG is written to `tests/golden/actual/` and uploaded by CI. Regenerate with `BLITZER_UPDATE_GOLDEN=1`. |
 | CLI end-to-end | `tests/cli-integration.sh` | 40 assertions with grim, slurp, wl-copy, pkill and gpu-screen-recorder replaced by stubs that record their invocation: argument construction, the whole recording state machine (start → pause → resume → stop, double-start refusal, stop-when-idle), Waybar signalling, history and search, the `.blitz` render path including an unknown layer kind, `--json` shapes, and every documented exit code. |
 | D-Bus | `dbus-run-session -- tests/dbus-integration.sh` | 15 assertions against a live daemon on a private session bus: the four interfaces, signals, properties, that a state change made by the *CLI* still reaches D-Bus subscribers as `StateChanged` + `PropertiesChanged`, and that a missing tool surfaces as a D-Bus error. |
-| Editor startup | `tests/editor-smoke.sh` | that `blitzer-editor` constructs its whole window — header bar, tool group, colour swatches, CSS provider, gestures, canvas — against a real GDK backend (`broadway`, which needs no display server), survives, logs no GTK criticals, and exits on SIGTERM. It does *not* click anything. |
+| Editor startup | `tests/editor-smoke.sh` | that `blitzer-editor` constructs its whole window — header bar, tool group, colour swatches, CSS provider, gestures, canvas — against a real GDK backend (`broadway`, which needs no display server), survives, logs no GTK criticals or CSS parse errors, and exits on SIGTERM. The gallery is covered the same way, against a seeded history containing an image, a video and a row whose file is gone. Neither case clicks anything. |
 | Packaging | CI `package` job | the PKGBUILD sources cleanly, leads its `pkgdesc` with the search terms, and declares the dependencies it needs. |
 
 `.github/workflows/ci.yml` runs all of the above on every push. It also has a
@@ -496,10 +496,10 @@ encoding. The per-crate READMEs of `blitzer-overlay`, `blitzer-pin`,
 | `blitzer-annotate` — layer model, `.blitz` I/O with forward compatibility, tiny-skia renderer, effects | done, golden-tested |
 | `blitzer` CLI — every verb with `--json` and `--dry-run` | done, integration-tested |
 | `blitzer-daemon` — `org.omarchy.Blitzer` with Capture/Record/History/Pin | done, integration-tested |
-| `blitzer-overlay` — sctk layer-shell selection: frozen frame, window snapping, hover highlight, keyboard nudging, size label, multi-output | compiles; **runtime untested** (no compositor here) |
-| `blitzer-editor` — GTK4/libadwaita: 14 tools, undo/redo, crop, zoom, `.blitz` save, PNG export, clipboard, theme-derived styling | headless export and window construction verified (see §8); **interaction untested** (no display here) |
-| `blitzer-pin` — floating always-on-top preview, drag, zoom, copy, open | compiles; **runtime untested** |
-| `blitzer-cam` — webcam picture-in-picture as a layer-shell surface, v4l2 via raw ioctl | compiles, 24 unit tests (ioctl numbers and struct layouts re-derived from `videodev2.h`, YUYV conversion, device selection); **runtime untested** — no camera and no loadable `vivid` driver here. YUYV only; falls back to Omarchy's own `ffplay` window otherwise |
+| `blitzer-overlay` — sctk layer-shell selection: frozen frame, window snapping, hover highlight, keyboard nudging, size label, `V` to record, HiDPI buffer scale, multi-output | compiles, 12 unit tests over the pure logic (geometry, label placement, contrast, scale conversion); **runtime untested** (no compositor here) |
+| `blitzer-editor` — GTK4/libadwaita: 14 tools, undo/redo, crop, zoom, `.blitz` save, PNG export, clipboard, theme-derived styling, capture gallery | headless export and window construction verified for both the editor and the gallery (see §8); **interaction untested** (no display here) |
+| `blitzer-pin` — floating always-on-top preview, drag, zoom, copy, open, click-through, HiDPI | compiles, unit-tested pure logic; **runtime untested** |
+| `blitzer-cam` — webcam picture-in-picture as a layer-shell surface, v4l2 via raw ioctl, YUYV and MJPEG | compiles, 41 unit tests (ioctl numbers and struct layouts re-derived from `videodev2.h`, YUYV conversion, the MJPEG Huffman-table splice, payload slicing, format preference); **runtime untested** — no camera and no loadable `vivid` driver here |
 | `ocr`, `redact`, `scroll` | behind Cargo features. OCR, PII detection and browser full-page capture are complete; generic scrolling capture is experimental and refuses to run unless enabled in the config |
 | Headless Hyprland CI | written, **not yet green** — see §8 |
 
@@ -507,22 +507,24 @@ encoding. The per-crate READMEs of `blitzer-overlay`, `blitzer-pin`,
 
 Stated plainly rather than left to be discovered:
 
-- **Almost no runtime verification of the GUIs.** The editor is known to
-  start and construct its UI; nothing has ever *clicked* anything, and the
-  overlay, pin and cam binaries have never run against a compositor at all.
-  Expect first-run bugs in the overlay's coordinate handling on scaled or
-  multi-monitor layouts, and in the editor's popover lifecycle.
-- **HiDPI in the overlay and pin.** Both draw at logical size with buffer
-  scale 1, so on a 2× display they are upscaled by the compositor. The
-  capture itself is unaffected (grim works in layout coordinates and the
-  frozen frame carries its own scale factor).
+- **Almost no runtime verification of the GUIs.** The editor and its gallery
+  are known to start and construct their UI; nothing has ever *clicked*
+  anything, and the overlay, pin and cam binaries have never run against a
+  compositor at all. Expect first-run bugs in the overlay's coordinate
+  handling on scaled or multi-monitor layouts, and in the editor's popover
+  lifecycle.
+- **Fractional scaling.** The overlay and pin now render at the output's
+  integer buffer scale, but a compositor using fractional scaling gets the
+  next integer up and downscales. `wp-fractional-scale-v1` would fix that.
+  The capture itself was never affected: grim works in layout coordinates and
+  the frozen frame carries its own, separately named, scale factor.
 - **`wf-recorder` cannot pause.** Reported as `unsupported` rather than
   silently ignored.
-- **Webcam is an overlay window, not an in-stream composite** — see R3. It
-  is recorded because it sits inside the captured region. It also decodes
-  **YUYV only**: MJPEG-only cameras (common on USB webcams) fall back to the
-  `ffplay` window Omarchy uses today, which works but is the thing R3 set
-  out to improve on. A JPEG decoder would close that gap.
+- **Webcam is an overlay window, not an in-stream composite** — see R3. It is
+  recorded because it sits inside the captured region. YUYV and MJPEG are
+  decoded; H.264/H.265 camera streams are not, and fall back to the `ffplay`
+  window. The frame rate is whatever the driver defaults to, because
+  `VIDIOC_S_PARM` is not set.
 - **Generic scrolling capture** needs `ydotoold` and a running input group
   membership, and fails on fixed headers or animated content. It says so and
   names the missing prerequisite.

@@ -56,7 +56,10 @@ check "PropertiesChanged"      "$(cat "$ROOT/signals.log")" 'PropertiesChanged'
 
 check "History.List"           "$(bus call org.omarchy.Blitzer /org/omarchy/Blitzer org.omarchy.Blitzer.History List u 5)" 'screenrecording-'
 check "Pin.List empty"         "$(bus call org.omarchy.Blitzer /org/omarchy/Blitzer org.omarchy.Blitzer.Pin List)" 'au 0'
-check "Capture reports missing tool" "$(bus call org.omarchy.Blitzer /org/omarchy/Blitzer org.omarchy.Blitzer.Capture Capture 'a{sv}' 1 mode s region)" 'not found'
+# slurp is absent in CI, so the slurp path must report the missing tool
+# rather than silently doing something else.
+check "Capture reports missing tool" "$(bus call org.omarchy.Blitzer /org/omarchy/Blitzer org.omarchy.Blitzer.Capture Capture 'a{sv}' 2 mode s region overlay s slurp)" 'not found'
+check "Capture rejects a bad overlay" "$(bus call org.omarchy.Blitzer /org/omarchy/Blitzer org.omarchy.Blitzer.Capture Capture 'a{sv}' 1 overlay s nonsense)" 'expected auto|native|slurp'
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [[ $FAIL -eq 0 ]]

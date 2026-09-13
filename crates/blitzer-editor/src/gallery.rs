@@ -19,12 +19,12 @@
 pub mod model;
 
 use crate::window::add_css;
+use adw::prelude::*;
 use blitzer_core::history::{Entry, HistoryDb};
 use blitzer_core::theme::Palette;
 use gtk::{gdk, gio, glib};
 use gtk4 as gtk;
 use libadwaita as adw;
-use libadwaita::prelude::*;
 use model::{is_video, Filter};
 use std::cell::{Cell, RefCell};
 use std::ffi::OsStr;
@@ -732,9 +732,18 @@ fn connect_keys(gallery: &Rc<Gallery>) {
 
 // ----- theme -------------------------------------------------------------
 
+thread_local! {
+    /// CSS providers are per display, not per window: adding the gallery's
+    /// stylesheet again on every reopen would just pile up identical rules.
+    static THEMED: Cell<bool> = const { Cell::new(false) };
+}
+
 /// Same treatment as the editor window: Omarchy's palette as GTK colours, the
 /// matching libadwaita colour scheme, and the tile styling on top.
 fn apply_theme(palette: &Palette) {
+    if THEMED.with(|t| t.replace(true)) {
+        return;
+    }
     adw::StyleManager::default().set_color_scheme(if palette.is_light { adw::ColorScheme::ForceLight } else { adw::ColorScheme::ForceDark });
     let mut css = palette.to_gtk_css();
     css.push_str(
@@ -752,4 +761,46 @@ fn apply_theme(palette: &Palette) {
 ",
     );
     add_css(&css);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use blitzer_core::history::NewEntry;
+
+    /// [`load`] is the whole display-free half of the gallery: it opens the
+    /// default database, applies the query and must never panic. Pointing the
+    /// XDG directories at a scratch dir is enough to exercise it without GTK.
+    #[test]
+    fn load_lists_and_searches_the_history() {
+        let dir = std::env::temp_dir().join(format!("blitzer-gallery-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        std::env::set_var("XDG_DATA_HOME", dir.join("data"));
+        std::env::set_var("XDG_CACHE_HOME", dir.join("cache"));
+
+        let db = HistoryDb::open_default().expect("open the scratch history database");
+        let shot = dir.join("shot.png");
+        std::fs::write(&shot, b"stand-in for a png").expect("write the capture");
+        let image = NewEntry { path: shot.clone(), kind: "image".to_string(), width: 96, height: 96, title: Some("Terminal".to_string()), app_class: Some("foot".to_string()), ..Default::default() };
+        let video = NewEntry { path: dir.join("clip.mp4"), kind: "video".to_string(), width: 1920, height: 1080, duration_ms: 95_000, ..Default::default() };
+        db.add(&image, false, 64).expect("add the image");
+        db.add(&video, false, 64).expect("add the video");
+        drop(db);
+
+        let rows = load(String::new()).expect("an empty query lists the history");
+        assert_eq!(rows.len(), 2);
+        let image = rows.iter().find(|r| r.entry.kind == "image").expect("the image row");
+        assert!(image.entry.exists, "the file is on disk");
+        assert!(image.thumb.is_none(), "no thumbnail was written, so there are no bytes to decode");
+        let video = rows.iter().find(|r| r.entry.kind == "video").expect("the video row");
+        assert!(!video.entry.exists, "clip.mp4 was never created");
+
+        let hits = load("terminal".to_string()).expect("search");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].entry.title.as_deref(), Some("Terminal"));
+        assert!(load("nothingmatchesthis".to_string()).expect("search").is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

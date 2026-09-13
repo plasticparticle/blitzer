@@ -17,3 +17,6 @@ tiny-skia = "0.11"
 smithay-client-toolkit = "0.19"
 wayland-client = "0.31"
 libc = "0.2"
+# Pure-Rust baseline+progressive JPEG decoder for the MJPEG capture path: no C
+# dependency, and `decode_into` writes straight into our reused RGBA buffer.
+zune-jpeg = "0.4"
