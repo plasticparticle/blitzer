@@ -354,7 +354,7 @@ fn select_slurp(plan: &CapturePlan, palette: &Palette, clients: &[hypr::Client],
     let hexa = |c: crate::theme::Color| c.to_hex().trim_start_matches('#').to_string();
     let mut cmd = Command::new("slurp");
     cmd.args(["-d", "-w", "2", "-f", "%x,%y %wx%h"])
-        .args(["-b", &format!("{}", hexa(palette.dim()))])
+        .args(["-b", &hexa(palette.dim())])
         .args(["-c", &hexa(palette.accent)])
         .args(["-s", &hexa(palette.accent.with_alpha(40))])
         .args(["-B", &hexa(palette.background.with_alpha(60))]);

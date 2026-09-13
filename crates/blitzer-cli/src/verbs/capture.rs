@@ -163,7 +163,7 @@ pub fn run(ctx: &Ctx, a: Args) -> Result<()> {
     v["history_id"] = serde_json::json!(history_id);
     crate::dbus_client::announce_capture(&result.path.to_string_lossy(), &v.to_string());
     ctx.ok("capture", v, |v| {
-        let mut s = format!("{}", v["path"].as_str().unwrap_or(""));
+        let mut s = v["path"].as_str().unwrap_or("").to_string();
         if v["copied"].as_bool() == Some(true) {
             s.push_str("  (copied)");
         }

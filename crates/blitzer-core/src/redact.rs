@@ -58,7 +58,7 @@ fn luhn(s: &str) -> bool {
         return false;
     }
     let sum: u32 = digits.iter().rev().enumerate().map(|(i, d)| if i % 2 == 1 { let x = d * 2; if x > 9 { x - 9 } else { x } } else { *d }).sum();
-    sum % 10 == 0
+    sum.is_multiple_of(10)
 }
 
 pub fn classify(word: &str) -> Option<Kind> {

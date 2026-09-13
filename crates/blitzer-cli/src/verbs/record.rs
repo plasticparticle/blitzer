@@ -94,7 +94,12 @@ pub fn run(ctx: &Ctx, a: Args) -> Result<()> {
     if a.stop_recording && record::load_state().is_none() {
         return Err(Error::NotRecording);
     }
-    let action = if a.stop_recording { Action::Stop } else if action == Action::Toggle && record::load_state().is_some() { Action::Stop } else if action == Action::Toggle { Action::Start } else { action };
+    let action = match action {
+        _ if a.stop_recording => Action::Stop,
+        Action::Toggle if record::load_state().is_some() => Action::Stop,
+        Action::Toggle => Action::Start,
+        other => other,
+    };
 
     match action {
         Action::Status => {
@@ -112,7 +117,7 @@ pub fn run(ctx: &Ctx, a: Args) -> Result<()> {
             let elapsed = record::elapsed(&st);
             let history_id = crate::verbs::record_history(ctx, NewEntry { path: st.final_path.clone(), kind: "video".into(), width: w, height: h, duration_ms: elapsed * 1000, geometry: st.geometry, monitor: st.monitor.clone(), ..Default::default() });
             crate::dbus_client::announce_record("idle", &st.final_path.to_string_lossy());
-            ctx.ok("record", serde_json::json!({"action": "stop", "path": st.final_path, "elapsed": elapsed, "history_id": history_id}), |v| format!("{}", v["path"].as_str().unwrap_or("")));
+            ctx.ok("record", serde_json::json!({"action": "stop", "path": st.final_path, "elapsed": elapsed, "history_id": history_id}), |v| v["path"].as_str().unwrap_or("").to_string());
             Ok(())
         }
         Action::Pause | Action::Resume => {

@@ -406,18 +406,7 @@ pub fn start(cfg: &Config, plan: &RecordPlan) -> Result<RecordingState> {
         return Err(Error::ToolFailed { tool: argv[0].clone(), status: -1, stderr: stderr.trim().to_string() });
     }
 
-    let webcam_pid = if plan.request.webcam {
-        let mut c = Command::new(tools::which("blitzer-cam").unwrap_or_else(|| "blitzer-cam".into()));
-        c.args(["--corner", &cfg.record.webcam_corner, "--size", &cfg.record.webcam_size]);
-        if let Ok(dev) = std::env::var("BLITZER_WEBCAM_DEVICE") {
-            c.args(["--device", &dev]);
-        }
-        c
-            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
-            .spawn().ok().map(|c| c.id())
-    } else {
-        None
-    };
+    let webcam_pid = if plan.request.webcam { start_webcam_overlay(cfg, &monitors) } else { None };
 
     let st = RecordingState {
         pid,
@@ -518,6 +507,43 @@ pub fn resume() -> Result<RecordingState> {
     save_state(&st)?;
     signal_waybar(st.waybar_signal);
     Ok(st)
+}
+
+/// Webcam picture-in-picture. Prefers `blitzer-cam` (native layer-shell
+/// surface); falls back to exactly what Omarchy does today: an `ffplay`
+/// window titled `WebcamOverlay`, which Omarchy's Hyprland rules float and
+/// pin. Honest label: this is an overlay *window* recorded as part of the
+/// screen, not an in-stream composite (ARCHITECTURE.md R3).
+pub fn start_webcam_overlay(cfg: &Config, monitors: &[hypr::Monitor]) -> Option<u32> {
+    let device = std::env::var("BLITZER_WEBCAM_DEVICE").ok().or_else(detect_webcam);
+    if let Some(bin) = tools::which("blitzer-cam") {
+        let mut c = Command::new(bin);
+        c.args(["--corner", &cfg.record.webcam_corner, "--size", &cfg.record.webcam_size]);
+        if let Some(d) = &device {
+            c.args(["--device", d]);
+        }
+        return c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok().map(|c| c.id());
+    }
+    let device = device?;
+    tools::which("ffplay")?;
+    let scale = monitors.iter().find(|m| m.focused).map(|m| m.scale).unwrap_or(1.0);
+    let base = match cfg.record.webcam_size.as_str() {
+        "s" => 240.0,
+        "l" => 480.0,
+        _ => 360.0,
+    };
+    let width = (base * scale).round() as u32;
+    let mut c = Command::new("ffplay");
+    c.args(["-f", "v4l2", "-framerate", "30"]).arg(&device)
+        .args(["-vf", &format!("crop=iw/2:ih,scale={width}:-1"), "-window_title", "WebcamOverlay", "-noborder", "-fflags", "nobuffer", "-flags", "low_delay", "-probesize", "32", "-analyzeduration", "0", "-loglevel", "quiet"]);
+    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok().map(|c| c.id())
+}
+
+/// First `/dev/video*` that looks like a capture device (lowest number).
+pub fn detect_webcam() -> Option<String> {
+    let mut devs: Vec<_> = std::fs::read_dir("/dev").ok()?.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.file_name().and_then(|n| n.to_str()).map(|n| n.starts_with("video")).unwrap_or(false)).collect();
+    devs.sort();
+    devs.first().map(|p| p.to_string_lossy().into_owned())
 }
 
 /// Omarchy's `finalize_recording`: drop the first 100 ms (encoder warm-up)
