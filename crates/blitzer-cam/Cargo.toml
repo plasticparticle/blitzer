@@ -1,0 +1,19 @@
+[package]
+name = "blitzer-cam"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Webcam picture-in-picture overlay (wlr-layer-shell) for blitzer"
+
+[[bin]]
+name = "blitzer-cam"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+blitzer-core = { path = "../blitzer-core" }
+tiny-skia = "0.11"
+smithay-client-toolkit = "0.19"
+wayland-client = "0.31"
+libc = "0.2"

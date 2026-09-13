@@ -45,29 +45,54 @@ acceptable and lazy. The daemon stays toolkit-free.
 
 ### R2 — "Drop-in replacement binary for `omarchy-cmd-screenshot` keeps bindings unchanged"
 
-**Why it is risky.** Omarchy installs its scripts into
-`~/.local/share/omarchy/bin` and **overwrites that directory on every
-`omarchy-update`**. Replacing the file there is a fight we lose on the next
-update. Shadowing via PATH depends on Omarchy's PATH ordering, which is not a
-stable contract either. (Confidence: high for the overwrite behaviour; medium
-for PATH ordering — it has changed between Omarchy releases.)
+**Why it is risky.** Two independent reasons, and checking the second one
+invalidated part of the brief.
+
+1. Omarchy installs its scripts into `~/.local/share/omarchy/bin` and
+   **overwrites that directory on every `omarchy-update`**. Replacing a file
+   there is reverted by the next update. Shadowing via PATH depends on
+   Omarchy's PATH ordering, which is not a stable contract either.
+2. **`omarchy-cmd-screenshot` and `omarchy-cmd-screenrecord` do not exist.**
+   The scripts are called `omarchy-capture-screenshot`,
+   `omarchy-capture-screenrecording` and `omarchy-capture-text-extraction`,
+   and their arguments are nothing like the brief's: screenshot takes
+   `[smart|region|windows|fullscreen] [slurp|copy|save] [--editor=<name>]`,
+   recording takes `--with-desktop-audio --with-microphone-audio
+   --with-webcam --webcam-device= --resolution= --stop-recording`. Building
+   a "drop-in replacement" against the names in the brief would have shipped
+   a compat layer compatible with nothing. (Confidence: high — the current
+   scripts are vendored verbatim in `compat/omarchy-reference/`.)
 
 **Alternatives considered.**
 
 1. Overwrite Omarchy's scripts. Rejected: silently reverted by updates.
 2. PATH shim in `~/.local/bin`. Works today, fragile, invisible to the user.
-3. Keep Omarchy's scripts untouched and ship **argument-compatible** CLI
-   entry points: `blitzer capture --compat <mode>` and
-   `blitzer record --compat <mode> [audio]` accept exactly the positional
-   arguments Omarchy's scripts accept, produce the same filenames, notify
-   through the same channel and send the same Waybar signal. The installer
-   then adds *one* line to the user's own `~/.config/hypr/bindings.conf`
-   (which Omarchy explicitly reserves for the user) rebinding `PRINT` etc.
+3. Keep Omarchy's scripts untouched and hook the seams Omarchy explicitly
+   leaves to the user: `~/.config/hypr/bindings.conf`, the
+   `OMARCHY_SCREENSHOT_EDITOR` environment variable, and the
+   `~/.config/omarchy/extensions/menu.sh` extension hook that
+   `omarchy-menu` sources at the end of its own definitions.
 
-**Decision.** (3), with (2) offered as an explicit, reversible opt-in
-(`blitzer-install --shim`). The compat surface is tested against Omarchy's
-current scripts (vendored in `compat/omarchy-reference/`, license-noted) so a
-drift is caught by a test rather than by a user.
+**Decision.** (3) as the default, (2) as an explicit, reversible opt-in
+(`blitzer-install --shim`, which installs shims under the *current* names).
+`blitzer capture --compat` and `blitzer record --compat` accept the real
+argument vocabulary — both today's flags and the older positional spelling —
+and `blitzer-install --remove` undoes every hook.
+
+**Consequences of the correction.** Three further assumptions in the brief
+fell with it, all handled in the code rather than papered over:
+
+- *Cursor.* Omarchy does not toggle `cursor:no_hardware_cursors`. It relies
+  on grim's default (no cursor) and gets a frozen frame from
+  `hyprpicker -r -z`, kept alive until grim has finished. blitzer does the
+  same; `cursor = "exclude"` is the only setting that touches the Hyprland
+  option, and it restores it.
+- *Frozen selection.* Composed, not native: `hyprpicker` in the slurp path,
+  a grim frame in the native overlay.
+- *Waybar.* The stock indicator greps for a running `gpu-screen-recorder`
+  process rather than reading a state file. blitzer runs that same binary,
+  so the unmodified module keeps working; the richer module in
+  `scripts/waybar-module.jsonc` is optional.
 
 ### R3 — "Webcam overlay composited in-app while recording with gpu-screen-recorder"
 
@@ -193,19 +218,25 @@ CLI writes the history row itself.
 
 ## 2. Omarchy seams
 
+Omarchy has no plugin API. These are the seams it leaves open, verified
+against the scripts vendored in `compat/omarchy-reference/`.
+
 | Omarchy piece | How blitzer composes with it |
 |---|---|
-| `PRINT` → `omarchy-cmd-screenshot [smart|region|window|output|display]` | `blitzer capture --compat <same args>`; installer rebinds in `~/.config/hypr/bindings.conf`. Filenames identical: `screenshot-YYYY-MM-DD_HH-MM-SS.png`. |
-| `omarchy-cmd-screenrecord [region|output] [audio]` | `blitzer record --compat <same args>`. Second call stops. Filenames `screenrecording-YYYY-MM-DD_HH-MM-SS.mp4`. |
-| `OMARCHY_SCREENSHOT_DIR`, `OMARCHY_SCREENRECORD_DIR`, `XDG_PICTURES_DIR`, `XDG_VIDEOS_DIR` | Read in that precedence; config file can override; `--out` wins over all. |
-| `omarchy-notification-send` | Used when present, `notify-send` otherwise. Text after a capture: **"Geblitzt."** |
-| Waybar `custom/screenrecording-indicator` (`signal = 8`) | `pkill -RTMIN+8 waybar` on start/stop/pause. The signal number is configurable (`record.waybar_signal`). |
-| `cursor:no_hardware_cursors` toggle | `capture.cursor = "auto"` sets it to `true` for the capture and restores the previous value; `"include"`/`"exclude"` force. |
-| Theme `~/.config/omarchy/current/theme/` | `core::theme` reads `colors.toml` if present, else parses `alacritty.toml` `[colors]`, else `waybar.css` `@define-color`; `light.mode` marker selects light. Result feeds overlay/pin/editor CSS. |
-| walker / omarchy-menu | Every verb is a one-liner; `blitzer menu-entries --json` emits the entries for a custom menu. |
-| `hyprctl` | `clients -j`, `monitors -j`, `cursorpos -j`, `activewindow -j`, `keyword`, `dispatch`. Via `$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket.sock` directly (no subprocess) with `hyprctl` subprocess fallback. |
-
----
+| `PRINT` → `omarchy-capture-screenshot [smart\|region\|windows\|fullscreen] [slurp\|copy\|save] [--editor=…]` | `blitzer capture --compat <same args>`. `slurp` (the default) = save + copy + notify, `copy` = clipboard only, `save` = file only. Filenames identical: `screenshot-%Y-%m-%d_%H-%M-%S.png`. |
+| `ALT+PRINT` → `omarchy-menu screenrecord` → `omarchy-capture-screenrecording [--with-*]` | `blitzer record --compat <same flags>`, including `--stop-recording` (exit 1 when idle) and the toggle-on-second-call behaviour. Filenames `screenrecording-%Y-%m-%d_%H-%M-%S.mp4`. |
+| `SUPER+CTRL+PRINT` → `omarchy-capture-text-extraction` | `blitzer ocr region --copy`, honouring `OMARCHY_OCR_LANGS` and the same tesseract flags (`--oem 1 --psm 6 --dpi 300 -c preserve_interword_spaces=1`). |
+| `~/.config/hypr/bindings.conf` | The user's own file; `omarchy-update` never touches it. The installer appends one delimited block and removes it again on `--remove`. |
+| `OMARCHY_SCREENSHOT_EDITOR` | Set to `blitzer-editor` in `~/.config/hypr/envs.conf`, so Omarchy's *own* screenshot flow opens blitzer's editor even when its script runs. |
+| `~/.config/omarchy/extensions/menu.sh` | Sourced by `omarchy-menu` after its own definitions, so redefining `show_capture_menu` / `show_screenrecord_menu` there is supported, not a hack. |
+| `OMARCHY_SCREENSHOT_DIR`, `OMARCHY_SCREENRECORD_DIR`, `XDG_PICTURES_DIR`, `XDG_VIDEOS_DIR` | Read in that precedence, with `user-dirs.dirs` parsed like Omarchy does; config can override, `--out` wins over everything. |
+| `omarchy-notification-send <glyph> <headline> [description] [opts]` | Used when present, `notify-send` with the same `glyph + 4 spaces` summary convention otherwise. Text after a capture: **"Geblitzt."** |
+| Waybar `custom/screenrecording-indicator` (signal 8) | The stock module greps for a live `gpu-screen-recorder`; blitzer spawns exactly that binary and sends `pkill -RTMIN+8 waybar` on every state change, so it keeps working untouched. |
+| `hyprpicker -r -z` | The frozen-frame trick, kept alive until grim has captured. |
+| Theme `~/.config/omarchy/current/theme/` | `core::theme` reads `colors.toml` (the real format: `accent`, `background`, `foreground`, `selection_*`, `color0..15`), else `alacritty.toml`, else `waybar.css`; a `light.mode` file in the theme dir selects light. |
+| `hyprctl` | `clients -j`, `monitors -j`, `cursorpos -j`, `activewindow -j`, `keyword`, `dispatch`, over `$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket.sock` directly, with the `hyprctl` binary as fallback. |
+| Click-to-snap | Omarchy's rule (a selection under 20 px² is a click and snaps to the containing window or monitor rectangle) is reimplemented in `capture::snap_click`, with a unit test. |
+| Post-processing | Omarchy trims the first 100 ms and loudness-normalises audio after recording; `record::postprocess` does the same and is on by default. |
 
 ## 3. CLI surface
 
@@ -214,22 +245,26 @@ All verbs: `--json` (machine output on stdout, nothing else on stdout),
 `--config <file>`, `-q/--quiet`.
 
 ```
-blitzer capture [region|window|output|screen|smart] [--delay N] [--cursor auto|include|exclude]
-                [--out FILE] [--copy] [--no-copy] [--edit] [--pin] [--overlay native|slurp]
-                [--freeze] [--compat MODE]
+blitzer capture [smart|region|window|pick|output|screen] [--delay N] [--cursor auto|include|exclude]
+                [--out FILE] [-g "x,y wxh"] [--copy] [--no-copy] [--no-save] [--edit] [--pin]
+                [--share] [--overlay native|slurp] [--no-freeze] [--no-snap] [--editor NAME]
+                [--compat  …exactly omarchy-capture-screenshot's arguments]
 blitzer record  [start|stop|pause|resume|toggle|status] [region|window|output]
-                [--audio mic|system|both|none] [--webcam] [--gif] [--codec h264|av1|hevc]
-                [--fps N] [--out FILE] [--backend gsr|wf] [--compat MODE [audio]]
+                [--audio none|mic|system|both] [--webcam] [--gif] [--codec auto|h264|hevc|av1]
+                [--fps N] [--out FILE] [-g "x,y wxh"] [--backend auto|gsr|wf] [--resolution WxH]
+                [--compat  …exactly omarchy-capture-screenrecording's flags, incl. --stop-recording]
 blitzer edit    <file.png|file.blitz> [--export FILE]
 blitzer ocr     <file|region> [--lang deu+eng] [--copy] [--index]
 blitzer history [list|show ID|search QUERY|tag ID TAG|rm ID|open ID|last] [--limit N]
 blitzer pin     <file> [--at X,Y] [--scale F]
 blitzer cam     [start|stop|toggle] [--device NODE] [--size S|M|L] [--corner tl|tr|bl|br]
 blitzer trim    <video> --from T --to T [--out FILE]
-blitzer scroll  [--experimental] [--browser chromium|firefox|auto] [--url URL]
+blitzer scroll  [--url URL [--browser chromium|firefox|auto] [--width PX]] | [--generic [-g GEOM]]
 blitzer daemon  [run|status|stop]
+blitzer config  [init|path|show] [--force]
 blitzer theme   [--json]           # prints the derived palette (debugging)
 blitzer doctor                     # checks every external tool and permission
+blitzer menu-entries               # label<TAB>command pairs for walker / omarchy-menu
 ```
 
 Exit codes: 0 ok, 1 generic error, 2 usage, 3 user cancelled selection,
@@ -347,20 +382,20 @@ with stated limits; **rejected** = not built, with the reason.
 | All-in-one capture (image or video from one entry) | native | `blitzer capture smart` + `record toggle`; single overlay, `V` switches to video. |
 | Region / window / fullscreen / monitor | native + composed | Overlay (native or slurp) + `grim`; window rects from `hyprctl`. |
 | Window snapping during selection | native | `hyprctl clients -j` rects; snapped in overlay / `slurp -r`. |
-| Frozen-screen selection | native | Overlay shows a `grim` frame; final image is cropped from it (no second capture → what you saw is what you get). |
+| Frozen-screen selection | native + composed | Native overlay shows a `grim` frame and crops from it (what you saw is what you get); the slurp path uses `hyprpicker -r -z` like Omarchy. |
 | Delay timer | native | `--delay`; countdown notification. |
-| Cursor include/exclude | native | `cursor:no_hardware_cursors` toggle, `grim -c`. |
+| Cursor include/exclude | native | `grim -c` to include; excluding relies on grim's default, with a `cursor:no_hardware_cursors` guard only when forced. |
 | Copy / save / annotate / pin instant actions | native | Post-capture actions in config and flags. |
 | Pin to screen ("Capture Window stays on top") | native | `blitzer-pin`, layer-shell overlay layer, scroll to zoom, click-through toggle. |
 | Video recording region/window/screen | composed | `gpu-screen-recorder` (default) or `wf-recorder`. |
-| Mic + system audio mix | composed | gsr `-a default_output|default_input|default_output\|default_input` (PipeWire). wf-recorder: single source. |
-| Webcam overlay | **degraded** | PiP layer-shell window recorded as part of the screen (see R3). No in-stream composite. |
+| Mic + system audio mix | composed | gsr `-a "default_output\|default_input" -ac aac` (PipeWire), as Omarchy does. wf-recorder: single source. |
+| Webcam overlay | **degraded** | `blitzer-cam`: a layer-shell PiP surface recorded as part of the screen (see R3), falling back to Omarchy's own `ffplay` window when the camera is not YUYV. No in-stream composite. |
 | Pause / resume recording | composed / degraded | gsr: `SIGUSR2` toggles pause. wf-recorder: not supported → reported. |
 | GIF output | composed | Record MP4, then `ffmpeg palettegen/paletteuse`; or gsr `-c gif` when available. |
 | MP4 h264 / hevc / av1 | composed | gsr `-k h264|hevc|av1`. |
 | Waybar recording indicator | native | Signal-compatible with Omarchy's module. |
 | Screen-draw while recording | rejected (this iteration) | Needs an input-transparent layer-shell drawing surface; planned as `blitzer draw`. |
-| Trimming | composed | `ffmpeg -ss/-to -c copy` keyframe-accurate; precise re-encode optional. |
+| Trimming | composed | `ffmpeg -ss/-to -c copy` keyframe-accurate; precise re-encode optional. Recordings are also auto-trimmed and loudness-normalised on stop, like Omarchy. |
 | Non-destructive annotation layers | native | `blitzer-annotate` model, `.blitz` sidecar. |
 | Arrows, lines, shapes, freehand | native | tiny-skia paths. |
 | Callouts | native | text + tail polygon. |
@@ -412,34 +447,66 @@ is missing and every verb fails with exit code 4 and a `tool_missing` error.
 
 ## 8. Testing
 
-- `blitzer-annotate`: golden-image tests. Each fixture is a `.blitz` +
-  expected PNG under `crates/blitzer-annotate/tests/golden/`. Comparison is
-  exact bytes on the raw RGBA buffer (tiny-skia is deterministic). Regenerate
-  with `BLITZER_UPDATE_GOLDEN=1 cargo test -p blitzer-annotate`.
-- `blitzer-core`: unit tests for filename generation, config precedence,
-  theme parsing (fixtures from real Omarchy themes), `hyprctl` JSON parsing,
-  compat argument mapping against the vendored Omarchy scripts.
-- Integration: `.github/workflows/ci.yml` runs an Arch container with
-  Hyprland in headless mode (`WLR_BACKENDS=headless`, `WLR_RENDERER=pixman`),
-  starts `blitzer-daemon`, and exercises `capture output`, `record start/stop`
-  with `wf-recorder`, `history list --json`, and the D-Bus surface via
-  `busctl`. This workflow is written but **not executed in this
-  development environment** (no compositor here); expect to iterate on it.
+What runs, and what it actually proves:
 
----
+| Layer | Command | Proves |
+|---|---|---|
+| Unit | `cargo test -p blitzer-core --all-features` | filename convention, path precedence, theme parsing (against the real vendored Omarchy themes), `hyprctl` JSON parsing and window snapping, recorder argument construction, compat argument mapping (current *and* legacy spelling), click-snap rule, OCR TSV parsing, PII classification, scroll offset/stitch. |
+| Golden image | `cargo test -p blitzer-annotate` | the renderer, byte-exactly. Four fixtures under `crates/blitzer-annotate/tests/golden/` cover shapes, redaction effects, canvas crop/padding/shadow/border, and text/steps/callouts. Text tests pin `BLITZER_FONT_FILE` so they do not depend on the runner's fonts; on mismatch the actual PNG is written to `tests/golden/actual/` and uploaded by CI. Regenerate with `BLITZER_UPDATE_GOLDEN=1`. |
+| CLI end-to-end | `tests/cli-integration.sh` | 40 assertions with grim, slurp, wl-copy, pkill and gpu-screen-recorder replaced by stubs that record their invocation: argument construction, the whole recording state machine (start → pause → resume → stop, double-start refusal, stop-when-idle), Waybar signalling, history and search, the `.blitz` render path including an unknown layer kind, `--json` shapes, and every documented exit code. |
+| D-Bus | `dbus-run-session -- tests/dbus-integration.sh` | 15 assertions against a live daemon on a private session bus: the four interfaces, signals, properties, that a state change made by the *CLI* still reaches D-Bus subscribers as `StateChanged` + `PropertiesChanged`, and that a missing tool surfaces as a D-Bus error. |
+| Packaging | CI `package` job | the PKGBUILD sources cleanly, leads its `pkgdesc` with the search terms, and declares the dependencies it needs. |
+
+`.github/workflows/ci.yml` runs all of the above on every push. It also has a
+**`hyprland` job that is `continue-on-error`**: it starts a headless Hyprland
+in an Arch container and runs a real `capture output`. That job has *not*
+been validated on a GitHub runner — headless wlroots support varies by
+release — so it is advisory until it has gone green once, and nothing depends
+on it.
+
+What is **not** covered by any test, and must be checked by hand on real
+hardware: everything that needs a compositor or a camera — the sctk overlay's
+mapping, snapping and keyboard handling, the pin window, the GTK editor's
+interaction, the webcam overlay's v4l2 path, and gpu-screen-recorder actually
+encoding. The per-crate READMEs of `blitzer-overlay`, `blitzer-pin`,
+`blitzer-editor` and `blitzer-cam` each state this explicitly.
 
 ## 9. What this iteration implements vs. designs
 
 | Area | State |
 |---|---|
-| ARCHITECTURE.md, D-Bus doc, config, packaging, installer, compat scripts | done |
-| `blitzer-core` (paths, config, theme, hyprctl, capture, record, notify, clipboard, history) | done |
-| `blitzer` CLI with `--json`/`--dry-run` on every verb | done |
-| `blitzer-daemon` (zbus, Capture/Record/History/Pin) | done |
-| `blitzer-annotate` model + renderer + golden tests | done |
-| `blitzer-overlay` native (sctk) | done: region select, frozen frame, window snapping, keyboard, size label |
-| `blitzer-editor` GTK4 | done: open/save/export, tool palette (select, arrow, rect, ellipse, line, freehand, highlighter, text, step, blur, pixelate, crop), undo/redo, theme colours |
-| `blitzer-pin` | done |
-| `blitzer-cam` | designed; implemented as a `mpv`/`pw-cat`-free sctk stub only if PipeWire bindings are present at build time (see crate README) |
-| `ocr`, `redact`, `scroll`, `trim` | behind feature flags; `ocr`/`trim`/browser full-page complete, generic `scroll` experimental |
-| Headless Hyprland CI | workflow written, not run here |
+| This document, `docs/DBUS.md`, README, config, PKGBUILD, desktop + AppStream metadata, D-Bus/systemd units, installer, compat shims, menu extension | done |
+| `blitzer-core` — paths, config, theme, Hyprland IPC, capture, record, history, notify, clipboard, share, trim, OCR, redaction, scrolling | done, unit-tested |
+| `blitzer-annotate` — layer model, `.blitz` I/O with forward compatibility, tiny-skia renderer, effects | done, golden-tested |
+| `blitzer` CLI — every verb with `--json` and `--dry-run` | done, integration-tested |
+| `blitzer-daemon` — `org.omarchy.Blitzer` with Capture/Record/History/Pin | done, integration-tested |
+| `blitzer-overlay` — sctk layer-shell selection: frozen frame, window snapping, hover highlight, keyboard nudging, size label, multi-output | compiles; **runtime untested** (no compositor here) |
+| `blitzer-editor` — GTK4/libadwaita: 14 tools, undo/redo, crop, zoom, `.blitz` save, PNG export, clipboard, theme-derived styling | compiles; **runtime untested** (no display here) |
+| `blitzer-pin` — floating always-on-top preview, drag, zoom, copy, open | compiles; **runtime untested** |
+| `blitzer-cam` — webcam picture-in-picture as a layer-shell surface, v4l2 via ioctl | compiles; **runtime untested** (no camera here). YUYV only; `ffplay` fallback for anything else, as Omarchy does today |
+| `ocr`, `redact`, `scroll` | behind Cargo features. OCR, PII detection and browser full-page capture are complete; generic scrolling capture is experimental and refuses to run unless enabled in the config |
+| Headless Hyprland CI | written, **not yet green** — see §8 |
+
+## 10. Known gaps
+
+Stated plainly rather than left to be discovered:
+
+- **No runtime verification of any GUI.** Four of six binaries have never
+  been executed against a compositor. Expect first-run bugs in the overlay's
+  coordinate handling on scaled or multi-monitor layouts, and in the
+  editor's popover lifecycle.
+- **HiDPI in the overlay and pin.** Both draw at logical size with buffer
+  scale 1, so on a 2× display they are upscaled by the compositor. The
+  capture itself is unaffected (grim works in layout coordinates and the
+  frozen frame carries its own scale factor).
+- **`wf-recorder` cannot pause.** Reported as `unsupported` rather than
+  silently ignored.
+- **Webcam is an overlay window, not an in-stream composite** — see R3. It
+  is recorded because it sits inside the captured region.
+- **Generic scrolling capture** needs `ydotoold` and a running input group
+  membership, and fails on fixed headers or animated content. It says so and
+  names the missing prerequisite.
+- **No face detection** in redaction assist.
+- **The daemon polls** the recording state every 2 s to notice changes made
+  by the CLI. A file watch would be tidier; the poll is 3 lines and costs
+  nothing measurable.

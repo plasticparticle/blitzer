@@ -43,7 +43,11 @@ impl Color {
         }
     }
     pub fn to_hex(&self) -> String {
-        if self.a == 255 { format!("#{:02x}{:02x}{:02x}", self.r, self.g, self.b) } else { format!("#{:02x}{:02x}{:02x}{:02x}", self.r, self.g, self.b, self.a) }
+        if self.a == 255 {
+            format!("#{:02x}{:02x}{:02x}", self.r, self.g, self.b)
+        } else {
+            format!("#{:02x}{:02x}{:02x}{:02x}", self.r, self.g, self.b, self.a)
+        }
     }
     pub fn with_alpha(self, a: u8) -> Color {
         Color { a, ..self }
@@ -109,7 +113,11 @@ impl RectF {
         let y0 = self.y.floor().max(0.0) as u32;
         let x1 = (self.right().ceil().max(0.0) as u32).min(w);
         let y1 = (self.bottom().ceil().max(0.0) as u32).min(h);
-        if x1 > x0 && y1 > y0 { Some((x0, y0, x1 - x0, y1 - y0)) } else { None }
+        if x1 > x0 && y1 > y0 {
+            Some((x0, y0, x1 - x0, y1 - y0))
+        } else {
+            None
+        }
     }
 }
 
@@ -185,20 +193,111 @@ pub enum SampleMode {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum Shape {
-    Rect { rect: RectF, #[serde(default)] stroke: Stroke, #[serde(default)] fill: Option<Color>, #[serde(default)] radius: f32 },
-    Ellipse { rect: RectF, #[serde(default)] stroke: Stroke, #[serde(default)] fill: Option<Color> },
-    Line { from: [f32; 2], to: [f32; 2], #[serde(default)] stroke: Stroke },
-    Arrow { from: [f32; 2], to: [f32; 2], #[serde(default)] stroke: Stroke, #[serde(default)] head: ArrowHead },
-    Freehand { points: Vec<[f32; 2]>, #[serde(default)] stroke: Stroke },
-    Highlighter { points: Vec<[f32; 2]>, #[serde(default = "default_hl_color")] color: Color, #[serde(default = "default_hl_width")] width: f32 },
-    Text { at: [f32; 2], text: String, #[serde(default)] font: Font, #[serde(default = "default_text_color")] color: Color, #[serde(default, rename = "box")] text_box: Option<TextBox> },
-    Callout { rect: RectF, tail: [f32; 2], text: String, #[serde(default)] font: Font, #[serde(default = "default_text_color")] color: Color, #[serde(default = "default_callout_fill")] fill: Color, #[serde(default)] stroke: Stroke },
-    Step { at: [f32; 2], n: u32, #[serde(default = "default_step_size")] size: f32, #[serde(default = "default_step_fill")] fill: Color, #[serde(default = "default_text_color")] text: Color },
-    Blur { rect: RectF, #[serde(default = "default_blur_radius")] radius: u32 },
-    Pixelate { rect: RectF, #[serde(default = "default_block")] block: u32 },
-    FillRemove { rect: RectF, #[serde(default)] sample: SampleMode, #[serde(default)] color: Option<Color> },
-    Image { rect: RectF, path: PathBuf, #[serde(default = "one")] opacity: f32 },
-    Spotlight { rect: RectF, #[serde(default = "default_dim")] dim: Color, #[serde(default)] radius: f32 },
+    Rect {
+        rect: RectF,
+        #[serde(default)]
+        stroke: Stroke,
+        #[serde(default)]
+        fill: Option<Color>,
+        #[serde(default)]
+        radius: f32,
+    },
+    Ellipse {
+        rect: RectF,
+        #[serde(default)]
+        stroke: Stroke,
+        #[serde(default)]
+        fill: Option<Color>,
+    },
+    Line {
+        from: [f32; 2],
+        to: [f32; 2],
+        #[serde(default)]
+        stroke: Stroke,
+    },
+    Arrow {
+        from: [f32; 2],
+        to: [f32; 2],
+        #[serde(default)]
+        stroke: Stroke,
+        #[serde(default)]
+        head: ArrowHead,
+    },
+    Freehand {
+        points: Vec<[f32; 2]>,
+        #[serde(default)]
+        stroke: Stroke,
+    },
+    Highlighter {
+        points: Vec<[f32; 2]>,
+        #[serde(default = "default_hl_color")]
+        color: Color,
+        #[serde(default = "default_hl_width")]
+        width: f32,
+    },
+    Text {
+        at: [f32; 2],
+        text: String,
+        #[serde(default)]
+        font: Font,
+        #[serde(default = "default_text_color")]
+        color: Color,
+        #[serde(default, rename = "box")]
+        text_box: Option<TextBox>,
+    },
+    Callout {
+        rect: RectF,
+        tail: [f32; 2],
+        text: String,
+        #[serde(default)]
+        font: Font,
+        #[serde(default = "default_text_color")]
+        color: Color,
+        #[serde(default = "default_callout_fill")]
+        fill: Color,
+        #[serde(default)]
+        stroke: Stroke,
+    },
+    Step {
+        at: [f32; 2],
+        n: u32,
+        #[serde(default = "default_step_size")]
+        size: f32,
+        #[serde(default = "default_step_fill")]
+        fill: Color,
+        #[serde(default = "default_text_color")]
+        text: Color,
+    },
+    Blur {
+        rect: RectF,
+        #[serde(default = "default_blur_radius")]
+        radius: u32,
+    },
+    Pixelate {
+        rect: RectF,
+        #[serde(default = "default_block")]
+        block: u32,
+    },
+    FillRemove {
+        rect: RectF,
+        #[serde(default)]
+        sample: SampleMode,
+        #[serde(default)]
+        color: Option<Color>,
+    },
+    Image {
+        rect: RectF,
+        path: PathBuf,
+        #[serde(default = "one")]
+        opacity: f32,
+    },
+    Spotlight {
+        rect: RectF,
+        #[serde(default = "default_dim")]
+        dim: Color,
+        #[serde(default)]
+        radius: f32,
+    },
 }
 
 fn default_hl_color() -> Color {
@@ -457,7 +556,13 @@ impl Shape {
             p[1] += dy;
         };
         match self {
-            Shape::Rect { rect, .. } | Shape::Ellipse { rect, .. } | Shape::Blur { rect, .. } | Shape::Pixelate { rect, .. } | Shape::FillRemove { rect, .. } | Shape::Image { rect, .. } | Shape::Spotlight { rect, .. } => rect.translate(dx, dy),
+            Shape::Rect { rect, .. }
+            | Shape::Ellipse { rect, .. }
+            | Shape::Blur { rect, .. }
+            | Shape::Pixelate { rect, .. }
+            | Shape::FillRemove { rect, .. }
+            | Shape::Image { rect, .. }
+            | Shape::Spotlight { rect, .. } => rect.translate(dx, dy),
             Shape::Line { from, to, .. } | Shape::Arrow { from, to, .. } => {
                 mv(from);
                 mv(to);

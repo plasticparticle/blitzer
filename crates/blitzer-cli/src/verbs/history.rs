@@ -22,7 +22,17 @@ fn fmt_entry(e: &serde_json::Value) -> String {
     let ts = e["created_at"].as_i64().unwrap_or(0);
     let when = chrono::DateTime::from_timestamp(ts, 0).map(|d| d.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S").to_string()).unwrap_or_default();
     let tags = e["tags"].as_array().map(|a| a.iter().filter_map(|t| t.as_str()).collect::<Vec<_>>().join(",")).unwrap_or_default();
-    format!("{:>5}  {}  {:<5} {}x{}  {}{}{}", e["id"], when, e["kind"].as_str().unwrap_or(""), e["width"], e["height"], e["path"].as_str().unwrap_or(""), if tags.is_empty() { String::new() } else { format!("  [{tags}]") }, if e["exists"].as_bool() == Some(false) { "  (missing)" } else { "" })
+    format!(
+        "{:>5}  {}  {:<5} {}x{}  {}{}{}",
+        e["id"],
+        when,
+        e["kind"].as_str().unwrap_or(""),
+        e["width"],
+        e["height"],
+        e["path"].as_str().unwrap_or(""),
+        if tags.is_empty() { String::new() } else { format!("  [{tags}]") },
+        if e["exists"].as_bool() == Some(false) { "  (missing)" } else { "" }
+    )
 }
 
 pub fn run(ctx: &Ctx, a: Args) -> Result<()> {
@@ -56,13 +66,23 @@ pub fn run(ctx: &Ctx, a: Args) -> Result<()> {
         "tag" | "untag" => {
             let id = id_arg(&a.words, 1)?;
             let tag = a.words.get(2).ok_or_else(|| Error::Usage("expected: tag ID TAG".into()))?;
-            if sub == "tag" { db.tag(id, tag)? } else { db.untag(id, tag)? }
+            if sub == "tag" {
+                db.tag(id, tag)?
+            } else {
+                db.untag(id, tag)?
+            }
             ctx.ok("history", serde_json::json!({"id": id, "tag": tag, "action": sub}), |_| String::new());
         }
         "rm" | "remove" | "delete" => {
             let id = id_arg(&a.words, 1)?;
             let removed = db.remove(id, a.delete_file)?;
-            ctx.ok("history", serde_json::json!({"id": id, "removed": removed, "file_deleted": a.delete_file && removed}), |v| if v["removed"].as_bool() == Some(true) { "removed".into() } else { "no such id".into() });
+            ctx.ok("history", serde_json::json!({"id": id, "removed": removed, "file_deleted": a.delete_file && removed}), |v| {
+                if v["removed"].as_bool() == Some(true) {
+                    "removed".into()
+                } else {
+                    "no such id".into()
+                }
+            });
         }
         "open" | "edit" => {
             let e = db.get(id_arg(&a.words, 1)?)?.ok_or_else(|| Error::Usage("no such id".into()))?;

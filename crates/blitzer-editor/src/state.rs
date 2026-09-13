@@ -566,7 +566,9 @@ pub fn contrast_text(fill: Color) -> Color {
 
 fn layer_color(shape: &Shape) -> Option<Color> {
     match shape {
-        Shape::Rect { stroke, .. } | Shape::Ellipse { stroke, .. } | Shape::Line { stroke, .. } | Shape::Arrow { stroke, .. } | Shape::Freehand { stroke, .. } | Shape::Callout { stroke, .. } => Some(stroke.color),
+        Shape::Rect { stroke, .. } | Shape::Ellipse { stroke, .. } | Shape::Line { stroke, .. } | Shape::Arrow { stroke, .. } | Shape::Freehand { stroke, .. } | Shape::Callout { stroke, .. } => {
+            Some(stroke.color)
+        }
         Shape::Highlighter { color, .. } | Shape::Text { color, .. } => Some(*color),
         Shape::Step { fill, .. } => Some(*fill),
         Shape::FillRemove { color, .. } => *color,
@@ -576,7 +578,9 @@ fn layer_color(shape: &Shape) -> Option<Color> {
 
 fn apply_color(shape: &mut Shape, c: Color) {
     match shape {
-        Shape::Rect { stroke, .. } | Shape::Ellipse { stroke, .. } | Shape::Line { stroke, .. } | Shape::Arrow { stroke, .. } | Shape::Freehand { stroke, .. } | Shape::Callout { stroke, .. } => stroke.color = c,
+        Shape::Rect { stroke, .. } | Shape::Ellipse { stroke, .. } | Shape::Line { stroke, .. } | Shape::Arrow { stroke, .. } | Shape::Freehand { stroke, .. } | Shape::Callout { stroke, .. } => {
+            stroke.color = c
+        }
         Shape::Highlighter { color, .. } => *color = c.with_alpha(0x90),
         Shape::Text { color, .. } => *color = c,
         Shape::Step { fill, text, .. } => {
@@ -589,7 +593,9 @@ fn apply_color(shape: &mut Shape, c: Color) {
 
 fn layer_width(shape: &Shape) -> Option<f32> {
     match shape {
-        Shape::Rect { stroke, .. } | Shape::Ellipse { stroke, .. } | Shape::Line { stroke, .. } | Shape::Arrow { stroke, .. } | Shape::Freehand { stroke, .. } | Shape::Callout { stroke, .. } => Some(stroke.width),
+        Shape::Rect { stroke, .. } | Shape::Ellipse { stroke, .. } | Shape::Line { stroke, .. } | Shape::Arrow { stroke, .. } | Shape::Freehand { stroke, .. } | Shape::Callout { stroke, .. } => {
+            Some(stroke.width)
+        }
         Shape::Highlighter { width, .. } => Some(*width),
         Shape::Step { size, .. } => Some(*size),
         _ => None,
@@ -598,7 +604,9 @@ fn layer_width(shape: &Shape) -> Option<f32> {
 
 fn apply_width(shape: &mut Shape, w: f32) {
     match shape {
-        Shape::Rect { stroke, .. } | Shape::Ellipse { stroke, .. } | Shape::Line { stroke, .. } | Shape::Arrow { stroke, .. } | Shape::Freehand { stroke, .. } | Shape::Callout { stroke, .. } => stroke.width = w,
+        Shape::Rect { stroke, .. } | Shape::Ellipse { stroke, .. } | Shape::Line { stroke, .. } | Shape::Arrow { stroke, .. } | Shape::Freehand { stroke, .. } | Shape::Callout { stroke, .. } => {
+            stroke.width = w
+        }
         Shape::Highlighter { width, .. } => *width = (w * 4.0).clamp(12.0, 48.0),
         Shape::Step { size, .. } => *size = (w * 7.0).clamp(24.0, 64.0),
         _ => {}

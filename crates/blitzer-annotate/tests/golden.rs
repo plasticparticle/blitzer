@@ -117,7 +117,15 @@ fn text_steps_callout() {
     d.push(Shape::Text { at: [20.0, 20.0], text: "Geblitzt.\nZeile 2".into(), font: Font { size: 24.0, weight: 700, ..Default::default() }, color: Color::WHITE, text_box: Some(TextBox::default()) });
     d.push(Shape::Step { at: [260.0, 40.0], n: 1, size: 40.0, fill: Color::rgb(255, 85, 85), text: Color::WHITE });
     d.push(Shape::Step { at: [260.0, 90.0], n: 12, size: 40.0, fill: Color::rgb(80, 250, 123), text: Color::BLACK });
-    d.push(Shape::Callout { rect: RectF::new(30.0, 110.0, 140.0, 50.0), tail: [200.0, 190.0], text: "Hier".into(), font: Font { size: 20.0, ..Default::default() }, color: Color::WHITE, fill: Color::rgb(255, 85, 85), stroke: Stroke::new(Color::WHITE, 2.0) });
+    d.push(Shape::Callout {
+        rect: RectF::new(30.0, 110.0, 140.0, 50.0),
+        tail: [200.0, 190.0],
+        text: "Hier".into(),
+        font: Font { size: 20.0, ..Default::default() },
+        color: Color::WHITE,
+        fill: Color::rgb(255, 85, 85),
+        stroke: Stroke::new(Color::WHITE, 2.0),
+    });
     check("text_steps_callout", &d, &RenderOptions::default());
 }
 

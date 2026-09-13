@@ -90,7 +90,11 @@ pub fn run(ctx: &Ctx, a: Args) -> Result<()> {
             let findings = blitzer_core::redact::scan(&res.words);
             if a.apply_redactions && !temporary {
                 let sidecar = blitzer_core::paths::blitz_sidecar(&file);
-                let mut doc = if sidecar.exists() { blitzer_annotate::Document::load(&sidecar).map_err(blitzer_core::Error::Other)? } else { blitzer_annotate::Document::for_image(&file).map_err(blitzer_core::Error::Other)? };
+                let mut doc = if sidecar.exists() {
+                    blitzer_annotate::Document::load(&sidecar).map_err(blitzer_core::Error::Other)?
+                } else {
+                    blitzer_annotate::Document::for_image(&file).map_err(blitzer_core::Error::Other)?
+                };
                 for f in &findings {
                     doc.push(blitzer_annotate::Shape::Pixelate { rect: blitzer_annotate::RectF::new(f.rect.x as f32, f.rect.y as f32, f.rect.w as f32, f.rect.h as f32), block: 12 });
                 }

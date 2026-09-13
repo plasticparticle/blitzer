@@ -13,8 +13,8 @@ use crate::hypr;
 use crate::paths;
 use crate::tools;
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
 use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -314,7 +314,14 @@ pub fn elapsed(st: &RecordingState) -> u64 {
 
 pub fn status() -> Status {
     match load_state() {
-        None => Status { state: "idle".into(), path: None, elapsed: 0, backend: None, pid: None, waybar: WaybarPayload { text: "".into(), alt: "idle".into(), class: "idle".into(), tooltip: "not recording".into() } },
+        None => Status {
+            state: "idle".into(),
+            path: None,
+            elapsed: 0,
+            backend: None,
+            pid: None,
+            waybar: WaybarPayload { text: "".into(), alt: "idle".into(), class: "idle".into(), tooltip: "not recording".into() },
+        },
         Some(st) => {
             let e = elapsed(&st);
             let state = if st.paused { "paused" } else { "recording" };
@@ -394,7 +401,9 @@ pub fn start(cfg: &Config, plan: &RecordPlan) -> Result<RecordingState> {
     // New session so the recorder survives the CLI and does not get the
     // terminal's SIGINT; we stop it explicitly.
     cmd.process_group(0);
-    let child = cmd.spawn().map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { Error::ToolMissing { tool: argv[0].clone(), hint: None } } else { Error::Other(anyhow::anyhow!("spawn recorder: {e}")) })?;
+    let child =
+        cmd.spawn()
+            .map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { Error::ToolMissing { tool: argv[0].clone(), hint: None } } else { Error::Other(anyhow::anyhow!("spawn recorder: {e}")) })?;
     let pid = child.id();
     // Like Omarchy: wait until the recorder created the file (or died).
     let t0 = Instant::now();
@@ -534,14 +543,30 @@ pub fn start_webcam_overlay(cfg: &Config, monitors: &[hypr::Monitor]) -> Option<
     };
     let width = (base * scale).round() as u32;
     let mut c = Command::new("ffplay");
-    c.args(["-f", "v4l2", "-framerate", "30"]).arg(&device)
-        .args(["-vf", &format!("crop=iw/2:ih,scale={width}:-1"), "-window_title", "WebcamOverlay", "-noborder", "-fflags", "nobuffer", "-flags", "low_delay", "-probesize", "32", "-analyzeduration", "0", "-loglevel", "quiet"]);
+    c.args(["-f", "v4l2", "-framerate", "30"]).arg(&device).args([
+        "-vf",
+        &format!("crop=iw/2:ih,scale={width}:-1"),
+        "-window_title",
+        "WebcamOverlay",
+        "-noborder",
+        "-fflags",
+        "nobuffer",
+        "-flags",
+        "low_delay",
+        "-probesize",
+        "32",
+        "-analyzeduration",
+        "0",
+        "-loglevel",
+        "quiet",
+    ]);
     c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok().map(|c| c.id())
 }
 
 /// First `/dev/video*` that looks like a capture device (lowest number).
 pub fn detect_webcam() -> Option<String> {
-    let mut devs: Vec<_> = std::fs::read_dir("/dev").ok()?.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.file_name().and_then(|n| n.to_str()).map(|n| n.starts_with("video")).unwrap_or(false)).collect();
+    let mut devs: Vec<_> =
+        std::fs::read_dir("/dev").ok()?.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.file_name().and_then(|n| n.to_str()).map(|n| n.starts_with("video")).unwrap_or(false)).collect();
     devs.sort();
     devs.first().map(|p| p.to_string_lossy().into_owned())
 }
@@ -551,9 +576,7 @@ pub fn detect_webcam() -> Option<String> {
 /// -14 LUFS. Stream-copies video unless the first GOP has discardable packets.
 pub fn postprocess(path: &Path) -> Result<()> {
     tools::require("ffmpeg", "pacman -S ffmpeg")?;
-    let probe = |args: &[&str]| -> String {
-        Command::new("ffprobe").args(args).arg(path).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
-    };
+    let probe = |args: &[&str]| -> String { Command::new("ffprobe").args(args).arg(path).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default() };
     let discardable = probe(&["-v", "error", "-select_streams", "v:0", "-read_intervals", "%+0.2", "-show_entries", "packet=flags", "-of", "csv=p=0"]).contains('D');
     let has_audio = probe(&["-v", "error", "-select_streams", "a", "-show_entries", "stream=codec_type", "-of", "csv=p=0"]).contains("audio");
     let processed = path.with_extension("processed.mp4");

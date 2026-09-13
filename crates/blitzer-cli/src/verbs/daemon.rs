@@ -20,11 +20,18 @@ pub fn run(ctx: &Ctx, a: Args) -> Result<()> {
         "status" => {
             let on_bus = crate::dbus_client::daemon_running();
             let pid = std::fs::read_to_string(pid_file()).ok().and_then(|s| s.trim().parse::<u32>().ok()).filter(|p| blitzer_core::record::pid_alive(*p));
-            ctx.ok("daemon", serde_json::json!({"running": on_bus, "pid": pid, "bus_name": blitzer_core::DBUS_NAME}), |v| if v["running"].as_bool() == Some(true) { format!("running (pid {})", v["pid"]) } else { "not running".into() });
+            ctx.ok("daemon", serde_json::json!({"running": on_bus, "pid": pid, "bus_name": blitzer_core::DBUS_NAME}), |v| {
+                if v["running"].as_bool() == Some(true) {
+                    format!("running (pid {})", v["pid"])
+                } else {
+                    "not running".into()
+                }
+            });
             Ok(())
         }
         "run" | "start" => {
-            let bin = std::env::var_os("BLITZER_DAEMON_BIN").map(PathBuf::from).or_else(|| tools::which("blitzer-daemon")).ok_or_else(|| Error::ToolMissing { tool: "blitzer-daemon".into(), hint: None })?;
+            let bin =
+                std::env::var_os("BLITZER_DAEMON_BIN").map(PathBuf::from).or_else(|| tools::which("blitzer-daemon")).ok_or_else(|| Error::ToolMissing { tool: "blitzer-daemon".into(), hint: None })?;
             if ctx.dry_run {
                 ctx.plan("daemon", serde_json::json!({"bin": bin}), &[format!("exec {}", bin.display())]);
                 return Ok(());
@@ -38,7 +45,11 @@ pub fn run(ctx: &Ctx, a: Args) -> Result<()> {
             Ok(())
         }
         "stop" => {
-            let pid = std::fs::read_to_string(pid_file()).ok().and_then(|s| s.trim().parse::<u32>().ok()).filter(|p| blitzer_core::record::pid_alive(*p)).ok_or_else(|| Error::Daemon("not running".into()))?;
+            let pid = std::fs::read_to_string(pid_file())
+                .ok()
+                .and_then(|s| s.trim().parse::<u32>().ok())
+                .filter(|p| blitzer_core::record::pid_alive(*p))
+                .ok_or_else(|| Error::Daemon("not running".into()))?;
             if ctx.dry_run {
                 ctx.plan("daemon", serde_json::json!({"pid": pid}), &[format!("SIGTERM {pid}")]);
                 return Ok(());

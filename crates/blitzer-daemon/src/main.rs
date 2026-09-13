@@ -133,7 +133,21 @@ impl CaptureIface {
         let cfg2 = cfg.clone();
         let (result, persistent) = blocking::unblock(move || capture::execute(&cfg2, &plan).map(|r| (r, plan.persistent))).await.map_err(dbus_err)?;
         let history_id = if persistent {
-            add_history(&cfg, NewEntry { path: result.path.clone(), kind: "image".into(), width: result.width, height: result.height, duration_ms: result.duration_ms, geometry: Some(result.geometry), monitor: result.monitor.clone(), app_class: result.app_class.clone(), title: result.title.clone(), tags: vec![] })
+            add_history(
+                &cfg,
+                NewEntry {
+                    path: result.path.clone(),
+                    kind: "image".into(),
+                    width: result.width,
+                    height: result.height,
+                    duration_ms: result.duration_ms,
+                    geometry: Some(result.geometry),
+                    monitor: result.monitor.clone(),
+                    app_class: result.app_class.clone(),
+                    title: result.title.clone(),
+                    tags: vec![],
+                },
+            )
         } else {
             None
         };
@@ -205,7 +219,19 @@ impl RecordIface {
         let cfg2 = cfg.clone();
         let st = blocking::unblock(move || record::stop(&cfg2)).await.map_err(dbus_err)?;
         let (w, h) = st.geometry.map(|g| (g.w as u32, g.h as u32)).unwrap_or((0, 0));
-        add_history(&cfg, NewEntry { path: st.final_path.clone(), kind: "video".into(), width: w, height: h, duration_ms: record::elapsed(&st) * 1000, geometry: st.geometry, monitor: st.monitor.clone(), ..Default::default() });
+        add_history(
+            &cfg,
+            NewEntry {
+                path: st.final_path.clone(),
+                kind: "video".into(),
+                width: w,
+                height: h,
+                duration_ms: record::elapsed(&st) * 1000,
+                geometry: st.geometry,
+                monitor: st.monitor.clone(),
+                ..Default::default()
+            },
+        );
         let path = st.final_path.to_string_lossy().into_owned();
         let _ = Self::emit_state_changed(&emitter, "idle", &path).await;
         let _ = self.state_changed_prop(&emitter).await;
@@ -293,7 +319,16 @@ impl HistoryIface {
     async fn add(&self, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>, path: String, meta: Options<'_>) -> fdo::Result<i64> {
         let cfg = self.0.cfg();
         let (w, h) = image_dims(&path);
-        let e = NewEntry { path: path.clone().into(), kind: opt_str(&meta, "kind").unwrap_or_else(|| "image".into()), width: w, height: h, title: opt_str(&meta, "title"), app_class: opt_str(&meta, "app_class"), tags: opt_str(&meta, "tags").map(|t| t.split(',').map(str::to_string).collect()).unwrap_or_default(), ..Default::default() };
+        let e = NewEntry {
+            path: path.clone().into(),
+            kind: opt_str(&meta, "kind").unwrap_or_else(|| "image".into()),
+            width: w,
+            height: h,
+            title: opt_str(&meta, "title"),
+            app_class: opt_str(&meta, "app_class"),
+            tags: opt_str(&meta, "tags").map(|t| t.split(',').map(str::to_string).collect()).unwrap_or_default(),
+            ..Default::default()
+        };
         let id = blocking::unblock(move || HistoryDb::open_default().and_then(|db| db.add(&e, cfg.history.thumbnails, cfg.history.thumb_size))).await.map_err(dbus_err)?;
         let _ = Self::added(&emitter, id, &path).await;
         Ok(id)

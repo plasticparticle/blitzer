@@ -144,7 +144,11 @@ pub fn plan(cfg: &Config, req: CaptureRequest) -> Result<CapturePlan> {
                 OverlayKind::Native => Selector::Native,
                 OverlayKind::Slurp => Selector::Slurp,
                 OverlayKind::Auto => {
-                    if native_overlay_available() { Selector::Native } else { Selector::Slurp }
+                    if native_overlay_available() {
+                        Selector::Native
+                    } else {
+                        Selector::Slurp
+                    }
                 }
             },
             CaptureMode::Window => Selector::ActiveWindow,
@@ -211,7 +215,11 @@ pub struct FrozenFrame {
 
 impl FrozenFrame {
     pub fn scale(&self) -> f64 {
-        if self.layout.w > 0 { self.width as f64 / self.layout.w as f64 } else { 1.0 }
+        if self.layout.w > 0 {
+            self.width as f64 / self.layout.w as f64
+        } else {
+            1.0
+        }
     }
 }
 
@@ -422,11 +430,7 @@ pub fn execute(cfg: &Config, plan: &CapturePlan) -> Result<CaptureResult> {
         std::thread::sleep(Duration::from_millis(plan.request.delay_ms));
     }
 
-    let (monitors, clients) = if hypr::available() {
-        (hypr::monitors().unwrap_or_default(), hypr::clients().unwrap_or_default())
-    } else {
-        (vec![], vec![])
-    };
+    let (monitors, clients) = if hypr::available() { (hypr::monitors().unwrap_or_default(), hypr::clients().unwrap_or_default()) } else { (vec![], vec![]) };
     if monitors.is_empty() && matches!(plan.selector, Selector::FocusedOutput | Selector::AllOutputs | Selector::ActiveWindow) {
         // Without Hyprland we can still do a full grab.
         if plan.selector == Selector::ActiveWindow {
@@ -542,7 +546,10 @@ fn run_post_actions(cfg: &Config, plan: &CapturePlan, result: &mut CaptureResult
 pub fn open_editor(editor: &str, file: &Path) -> Result<()> {
     let mut cmd = match editor {
         "internal" | "" => {
-            let bin = std::env::var_os("BLITZER_EDITOR_BIN").map(PathBuf::from).or_else(|| tools::which("blitzer-editor")).ok_or_else(|| Error::ToolMissing { tool: "blitzer-editor".into(), hint: Some("build with the `editor` feature".into()) })?;
+            let bin = std::env::var_os("BLITZER_EDITOR_BIN")
+                .map(PathBuf::from)
+                .or_else(|| tools::which("blitzer-editor"))
+                .ok_or_else(|| Error::ToolMissing { tool: "blitzer-editor".into(), hint: Some("build with the `editor` feature".into()) })?;
             let mut c = Command::new(bin);
             c.arg(file);
             c
@@ -590,7 +597,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ppm = dir.path().join("f.ppm");
         // 20x10 image (scale 2 of a 10x5 layout), gradient by x.
-        let mut data = format!("P6\n20 10\n255\n").into_bytes();
+        let mut data = b"P6\n20 10\n255\n".to_vec();
         for _y in 0..10 {
             for x in 0..20u8 {
                 data.extend_from_slice(&[x * 10, 0, 0]);

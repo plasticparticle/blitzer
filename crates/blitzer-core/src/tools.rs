@@ -34,13 +34,8 @@ pub fn run_cmd(name: &str, cmd: &mut Command, stdin: Option<&[u8]>) -> Result<Ou
     use std::io::Write;
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     cmd.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() });
-    let mut child = cmd.spawn().map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            Error::ToolMissing { tool: name.into(), hint: None }
-        } else {
-            Error::Other(anyhow::anyhow!("spawn {name}: {e}"))
-        }
-    })?;
+    let mut child =
+        cmd.spawn().map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { Error::ToolMissing { tool: name.into(), hint: None } } else { Error::Other(anyhow::anyhow!("spawn {name}: {e}")) })?;
     if let Some(data) = stdin {
         if let Some(mut si) = child.stdin.take() {
             let _ = si.write_all(data);
@@ -48,11 +43,7 @@ pub fn run_cmd(name: &str, cmd: &mut Command, stdin: Option<&[u8]>) -> Result<Ou
     }
     let out = child.wait_with_output().map_err(|e| Error::Other(anyhow::anyhow!("wait {name}: {e}")))?;
     if !out.status.success() {
-        return Err(Error::ToolFailed {
-            tool: name.into(),
-            status: out.status.code().unwrap_or(-1),
-            stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
-        });
+        return Err(Error::ToolFailed { tool: name.into(), status: out.status.code().unwrap_or(-1), stderr: String::from_utf8_lossy(&out.stderr).trim().to_string() });
     }
     Ok(out)
 }
@@ -104,11 +95,7 @@ pub fn doctor() -> Doctor {
         })
         .collect();
     let theme_dir = crate::paths::omarchy_theme_dir();
-    let ydotoold_socket = std::env::var_os("YDOTOOL_SOCKET")
-        .map(PathBuf::from)
-        .or_else(|| Some(PathBuf::from("/tmp/.ydotool_socket")))
-        .map(|p| p.exists())
-        .unwrap_or(false);
+    let ydotoold_socket = std::env::var_os("YDOTOOL_SOCKET").map(PathBuf::from).or_else(|| Some(PathBuf::from("/tmp/.ydotool_socket"))).map(|p| p.exists()).unwrap_or(false);
     Doctor {
         tools,
         wayland: std::env::var_os("WAYLAND_DISPLAY").is_some(),

@@ -1,0 +1,119 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "claude/**"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  # The real gate: everything that does not need a compositor.
+  check:
+    name: build · clippy · test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-4-dev libadwaita-1-dev libxkbcommon-dev libwayland-dev \
+            libsqlite3-dev pkg-config
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-features --all-targets
+      - name: Unit and golden tests
+        # Golden images are byte-exact; pin the font so text rendering is
+        # reproducible regardless of the runner's font set.
+        run: |
+          sudo apt-get install -y --no-install-recommends fonts-dejavu-core
+          export BLITZER_FONT_FILE=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
+          cargo test --workspace --all-features
+      - name: Upload golden-image diffs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: golden-actual
+          path: crates/blitzer-annotate/tests/golden/actual/
+          if-no-files-found: ignore
+      - name: CLI integration (stubbed external tools)
+        run: |
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          cargo build --workspace --all-features
+          ./tests/cli-integration.sh
+
+  # D-Bus surface under a private session bus. No compositor needed.
+  dbus:
+    name: D-Bus service
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-4-dev libadwaita-1-dev libxkbcommon-dev libwayland-dev libsqlite3-dev pkg-config dbus systemd-dev
+      - run: cargo build -p blitzer -p blitzer-daemon
+      - run: dbus-run-session -- ./tests/dbus-integration.sh
+
+  # Packaging: the PKGBUILD must at least parse, declare real dependencies and
+  # install the files it claims. Runs in an Arch container because makepkg and
+  # namcap do not exist on Ubuntu.
+  package:
+    name: PKGBUILD
+    runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          pacman -Syu --noconfirm --needed git namcap rust gtk4 libadwaita sqlite
+          useradd -m build && chown -R build .
+      - name: Lint PKGBUILD
+        run: su build -c 'cd packaging && namcap PKGBUILD' || true
+      - name: Source and validate PKGBUILD metadata
+        run: |
+          su build -c 'cd packaging && bash -c "source PKGBUILD && \
+            test -n \"\$pkgdesc\" && \
+            case \"\$pkgdesc\" in Screenshot*) ;; *) echo \"pkgdesc must lead with the search terms\"; exit 1;; esac && \
+            printf \"%s\n\" \"\${depends[@]}\" | grep -qx grim && \
+            printf \"%s\n\" \"\${optdepends[@]}\" | grep -q gpu-screen-recorder"'
+
+  # Best effort: a headless Hyprland instance so the capture path can be run
+  # for real. Marked non-blocking because headless wlroots support varies by
+  # release and this has NOT been validated on a GitHub runner yet.
+  hyprland:
+    name: headless Hyprland (experimental)
+    runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - run: pacman -Syu --noconfirm --needed rust hyprland grim slurp wl-clipboard gtk4 libadwaita sqlite jq mesa
+      - run: cargo build --workspace
+      - name: Capture under headless Hyprland
+        env:
+          WLR_BACKENDS: headless
+          WLR_RENDERER: pixman
+          WLR_LIBINPUT_NO_DEVICES: "1"
+          XDG_RUNTIME_DIR: /tmp/xdg
+        run: |
+          mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
+          Hyprland > /tmp/hyprland.log 2>&1 &
+          for i in $(seq 1 60); do [ -n "$(ls "$XDG_RUNTIME_DIR"/hypr 2>/dev/null)" ] && break; sleep 0.5; done
+          export HYPRLAND_INSTANCE_SIGNATURE="$(ls "$XDG_RUNTIME_DIR"/hypr | head -1)"
+          hyprctl monitors -j
+          ./target/debug/blitzer doctor --json
+          # Whole focused output: no user interaction required.
+          ./target/debug/blitzer capture output --json --no-copy
+          ./target/debug/blitzer history --json
+      - name: Hyprland log
+        if: always()
+        run: cat /tmp/hyprland.log || true

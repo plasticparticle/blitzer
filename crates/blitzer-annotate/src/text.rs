@@ -49,7 +49,8 @@ pub fn load(font: &Font) -> Option<Arc<LoadedFont>> {
         other => fontdb::Family::Name(other),
     };
     let families = [fam, fontdb::Family::SansSerif, fontdb::Family::Serif, fontdb::Family::Monospace];
-    let query = fontdb::Query { families: &families, weight: fontdb::Weight(font.weight), stretch: fontdb::Stretch::Normal, style: if font.italic { fontdb::Style::Italic } else { fontdb::Style::Normal } };
+    let query =
+        fontdb::Query { families: &families, weight: fontdb::Weight(font.weight), stretch: fontdb::Stretch::Normal, style: if font.italic { fontdb::Style::Italic } else { fontdb::Style::Normal } };
     let id = c.db.query(&query).or_else(|| c.db.faces().next().map(|f| f.id));
     let loaded = id.and_then(|id| {
         let name = c.db.face(id).map(|f| f.post_script_name.clone()).unwrap_or_default();

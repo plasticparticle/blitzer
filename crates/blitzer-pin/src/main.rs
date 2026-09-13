@@ -13,8 +13,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use blitzer_core::theme::Palette;
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
-    delegate_compositor, delegate_keyboard, delegate_layer, delegate_output, delegate_pointer,
-    delegate_registry, delegate_seat, delegate_shm,
+    delegate_compositor, delegate_keyboard, delegate_layer, delegate_output, delegate_pointer, delegate_registry, delegate_seat, delegate_shm,
     output::{OutputHandler, OutputState},
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
@@ -246,12 +245,7 @@ impl Pin {
                 }
             }
             Keysym::o | Keysym::O => {
-                let r = std::process::Command::new("blitzer-editor")
-                    .arg(&self.file)
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .spawn();
+                let r = std::process::Command::new("blitzer-editor").arg(&self.file).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
                 match r {
                     // Detached: the child outlives us; nobody waits for it.
                     Ok(child) => drop(child),

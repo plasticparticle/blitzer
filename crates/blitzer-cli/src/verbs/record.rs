@@ -70,10 +70,14 @@ enum Action {
     Status,
 }
 
-fn parse_words(words: &[String]) -> Result<(Action, Option<RecordMode>, bool)> {
+/// Splits the free-form words into an action, a mode, an `audio` flag, and
+/// the remainder that Omarchy's compat parser should see (modes and
+/// `--flags` only — it does not know the action verbs).
+fn parse_words(words: &[String]) -> Result<(Action, Option<RecordMode>, bool, Vec<String>)> {
     let mut action = Action::Toggle;
     let mut mode = None;
     let mut audio = false;
+    let mut rest = vec![];
     for w in words {
         match w.as_str() {
             "start" => action = Action::Start,
@@ -82,15 +86,21 @@ fn parse_words(words: &[String]) -> Result<(Action, Option<RecordMode>, bool)> {
             "resume" => action = Action::Resume,
             "toggle" => action = Action::Toggle,
             "status" => action = Action::Status,
-            "audio" => audio = true,
-            other => mode = Some(other.parse::<RecordMode>()?),
+            "audio" => {
+                audio = true;
+                rest.push(w.clone());
+            }
+            other => {
+                mode = Some(other.parse::<RecordMode>()?);
+                rest.push(w.clone());
+            }
         }
     }
-    Ok((action, mode, audio))
+    Ok((action, mode, audio, rest))
 }
 
 pub fn run(ctx: &Ctx, a: Args) -> Result<()> {
-    let (action, mode, audio_word) = parse_words(&a.words)?;
+    let (action, mode, audio_word, compat_words) = parse_words(&a.words)?;
     if a.stop_recording && record::load_state().is_none() {
         return Err(Error::NotRecording);
     }
@@ -115,7 +125,19 @@ pub fn run(ctx: &Ctx, a: Args) -> Result<()> {
             let st = record::stop(&ctx.cfg)?;
             let (w, h) = st.geometry.map(|g| (g.w as u32, g.h as u32)).unwrap_or((0, 0));
             let elapsed = record::elapsed(&st);
-            let history_id = crate::verbs::record_history(ctx, NewEntry { path: st.final_path.clone(), kind: "video".into(), width: w, height: h, duration_ms: elapsed * 1000, geometry: st.geometry, monitor: st.monitor.clone(), ..Default::default() });
+            let history_id = crate::verbs::record_history(
+                ctx,
+                NewEntry {
+                    path: st.final_path.clone(),
+                    kind: "video".into(),
+                    width: w,
+                    height: h,
+                    duration_ms: elapsed * 1000,
+                    geometry: st.geometry,
+                    monitor: st.monitor.clone(),
+                    ..Default::default()
+                },
+            );
             crate::dbus_client::announce_record("idle", &st.final_path.to_string_lossy());
             ctx.ok("record", serde_json::json!({"action": "stop", "path": st.final_path, "elapsed": elapsed, "history_id": history_id}), |v| v["path"].as_str().unwrap_or("").to_string());
             Ok(())
@@ -127,11 +149,17 @@ pub fn run(ctx: &Ctx, a: Args) -> Result<()> {
             }
             let st = if action == Action::Pause { record::pause()? } else { record::resume()? };
             crate::dbus_client::announce_record(if st.paused { "paused" } else { "recording" }, &st.final_path.to_string_lossy());
-            ctx.ok("record", serde_json::json!({"action": format!("{action:?}").to_lowercase(), "paused": st.paused, "path": st.final_path}), |v| if v["paused"].as_bool() == Some(true) { "paused".into() } else { "recording".into() });
+            ctx.ok("record", serde_json::json!({"action": format!("{action:?}").to_lowercase(), "paused": st.paused, "path": st.final_path}), |v| {
+                if v["paused"].as_bool() == Some(true) {
+                    "paused".into()
+                } else {
+                    "recording".into()
+                }
+            });
             Ok(())
         }
         Action::Start | Action::Toggle => {
-            let mut compat_args: Vec<String> = a.words.clone();
+            let mut compat_args: Vec<String> = compat_words;
             for (flag, name) in [(a.with_desktop_audio, "--with-desktop-audio"), (a.with_microphone_audio, "--with-microphone-audio"), (a.with_webcam, "--with-webcam")] {
                 if flag {
                     compat_args.push(name.into());

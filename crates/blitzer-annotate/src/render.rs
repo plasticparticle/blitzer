@@ -313,7 +313,11 @@ pub fn compose_canvas(canvas: &Canvas, work: &Pixmap) -> Result<Pixmap, RenderEr
         let shadow = effects::shadow_of(&mask, sh.blur, sh.color);
         out.draw_pixmap(sh.offset[0].round() as i32, sh.offset[1].round() as i32, shadow.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
     }
-    let paint = Paint { anti_alias: true, shader: tiny_skia::Pattern::new(cropped.as_ref(), tiny_skia::SpreadMode::Pad, tiny_skia::FilterQuality::Nearest, 1.0, Transform::from_translate(pad, pad)), ..Default::default() };
+    let paint = Paint {
+        anti_alias: true,
+        shader: tiny_skia::Pattern::new(cropped.as_ref(), tiny_skia::SpreadMode::Pad, tiny_skia::FilterQuality::Nearest, 1.0, Transform::from_translate(pad, pad)),
+        ..Default::default()
+    };
     out.fill_path(&clip, &paint, FillRule::Winding, Transform::identity(), None);
     if canvas.border.width > 0.0 {
         let st = SkStroke { width: canvas.border.width, ..Default::default() };

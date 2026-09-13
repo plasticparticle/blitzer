@@ -10,8 +10,8 @@ mod window;
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use gtk4 as gtk;
 use gtk::prelude::*;
+use gtk4 as gtk;
 use libadwaita as adw;
 use std::cell::RefCell;
 use std::path::PathBuf;

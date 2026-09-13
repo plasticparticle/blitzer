@@ -111,7 +111,8 @@ mod tests {
     #[test]
     fn maps_screenrecord_flags() {
         let cfg = Config::default();
-        let r = screenrecord(&cfg, &["--with-desktop-audio".into(), "--with-microphone-audio".into(), "--with-webcam".into(), "--webcam-device=/dev/video2".into(), "--resolution=1920x1080".into()]).unwrap();
+        let r = screenrecord(&cfg, &["--with-desktop-audio".into(), "--with-microphone-audio".into(), "--with-webcam".into(), "--webcam-device=/dev/video2".into(), "--resolution=1920x1080".into()])
+            .unwrap();
         assert_eq!(r.request.audio, AudioMode::Both);
         assert!(r.request.webcam);
         assert_eq!(r.webcam_device.as_deref(), Some("/dev/video2"));

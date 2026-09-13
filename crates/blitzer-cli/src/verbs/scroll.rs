@@ -61,7 +61,9 @@ pub fn run(ctx: &Ctx, a: Args) -> Result<()> {
         let step = ctx.cfg.experimental.scroll_step_px.max(50);
         let max = ctx.cfg.experimental.scroll_max_frames.max(2);
         let (path, report) = scroll::generic(region, &out, step, max, &ctx.cfg.capture.grim_args)?;
-        ctx.ok("scroll", serde_json::json!({"mode": "generic", "path": path, "report": report, "experimental": true}), |v| format!("{}  ({} frames, stopped: {})", v["path"].as_str().unwrap_or(""), v["report"]["frames"], v["report"]["stopped_reason"].as_str().unwrap_or("")));
+        ctx.ok("scroll", serde_json::json!({"mode": "generic", "path": path, "report": report, "experimental": true}), |v| {
+            format!("{}  ({} frames, stopped: {})", v["path"].as_str().unwrap_or(""), v["report"]["frames"], v["report"]["stopped_reason"].as_str().unwrap_or(""))
+        });
         return Ok(());
     }
     let url = a.url.clone().ok_or_else(|| Error::Usage("scroll needs --url URL (browser full-page) or --generic".into()))?;
@@ -72,7 +74,11 @@ pub fn run(ctx: &Ctx, a: Args) -> Result<()> {
         Some(o) => return Err(Error::Usage(format!("--browser {o}: expected chromium|firefox"))),
     };
     if ctx.dry_run {
-        ctx.plan("scroll", serde_json::json!({"mode": "browser", "url": url, "browser": scroll::detect_browser().map(|(b, p)| format!("{b:?} {}", p.display())), "out": out}), &[format!("headless browser --screenshot {url}")]);
+        ctx.plan(
+            "scroll",
+            serde_json::json!({"mode": "browser", "url": url, "browser": scroll::detect_browser().map(|(b, p)| format!("{b:?} {}", p.display())), "out": out}),
+            &[format!("headless browser --screenshot {url}")],
+        );
         return Ok(());
     }
     let path = scroll::browser_fullpage(browser, &url, &out, a.width)?;

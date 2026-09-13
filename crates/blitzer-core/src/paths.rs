@@ -25,9 +25,7 @@ pub fn cache_dir() -> PathBuf {
     dirs::cache_dir().unwrap_or_else(|| home().join(".cache")).join("blitzer")
 }
 pub fn runtime_dir() -> PathBuf {
-    let base = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
+    let base = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     base.join("blitzer")
 }
 pub fn history_db() -> PathBuf {
@@ -38,9 +36,7 @@ pub fn thumbs_dir() -> PathBuf {
 }
 /// Omarchy's active theme directory (a symlink maintained by omarchy-theme-set).
 pub fn omarchy_theme_dir() -> PathBuf {
-    dirs::config_dir()
-        .unwrap_or_else(|| home().join(".config"))
-        .join("omarchy/current/theme")
+    dirs::config_dir().unwrap_or_else(|| home().join(".config")).join("omarchy/current/theme")
 }
 
 /// Reads `user-dirs.dirs` for `XDG_PICTURES_DIR` / `XDG_VIDEOS_DIR`.

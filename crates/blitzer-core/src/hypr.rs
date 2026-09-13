@@ -92,7 +92,11 @@ fn socket_path() -> Option<PathBuf> {
     let sig = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE")?;
     let rt = std::env::var_os("XDG_RUNTIME_DIR")?;
     let p = PathBuf::from(rt).join("hypr").join(sig).join(".socket.sock");
-    if p.exists() { Some(p) } else { None }
+    if p.exists() {
+        Some(p)
+    } else {
+        None
+    }
 }
 
 /// Sends a raw request to Hyprland (`j/clients`, `keyword ...`, `dispatch ...`).
@@ -156,12 +160,7 @@ pub fn get_option_int(key: &str) -> Result<Option<i64>> {
 /// that smaller windows win on overlap when snapping.
 pub fn snap_rects(clients: &[Client], monitors: &[Monitor]) -> Vec<Rect> {
     let active: Vec<i64> = monitors.iter().map(|m| m.active_workspace.id).collect();
-    let mut v: Vec<Rect> = clients
-        .iter()
-        .filter(|c| c.mapped && !c.hidden && active.contains(&c.workspace.id))
-        .map(Client::rect)
-        .filter(|r| !r.is_empty())
-        .collect();
+    let mut v: Vec<Rect> = clients.iter().filter(|c| c.mapped && !c.hidden && active.contains(&c.workspace.id)).map(Client::rect).filter(|r| !r.is_empty()).collect();
     v.sort_by_key(|r| std::cmp::Reverse(r.area()));
     v
 }
@@ -169,10 +168,7 @@ pub fn snap_rects(clients: &[Client], monitors: &[Monitor]) -> Vec<Rect> {
 /// The window under the cursor, preferring floating (topmost) windows.
 pub fn window_at(clients: &[Client], monitors: &[Monitor], x: i32, y: i32) -> Option<Client> {
     let active: Vec<i64> = monitors.iter().map(|m| m.active_workspace.id).collect();
-    let mut hits: Vec<&Client> = clients
-        .iter()
-        .filter(|c| c.mapped && !c.hidden && active.contains(&c.workspace.id) && c.rect().contains(x, y))
-        .collect();
+    let mut hits: Vec<&Client> = clients.iter().filter(|c| c.mapped && !c.hidden && active.contains(&c.workspace.id) && c.rect().contains(x, y)).collect();
     hits.sort_by_key(|c| (!c.floating, c.focus_history_id));
     hits.first().cloned().cloned()
 }

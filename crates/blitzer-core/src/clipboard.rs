@@ -16,13 +16,7 @@ pub fn copy_bytes(data: &[u8], mime: &str) -> Result<()> {
     tools::require("wl-copy", "pacman -S wl-clipboard")?;
     // wl-copy forks into the background to serve the selection; do not wait
     // for the child beyond writing stdin.
-    let mut child = Command::new("wl-copy")
-        .args(["-t", mime])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| anyhow::anyhow!("wl-copy: {e}"))?;
+    let mut child = Command::new("wl-copy").args(["-t", mime]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| anyhow::anyhow!("wl-copy: {e}"))?;
     if let Some(mut si) = child.stdin.take() {
         si.write_all(data).map_err(|e| anyhow::anyhow!("wl-copy stdin: {e}"))?;
     }

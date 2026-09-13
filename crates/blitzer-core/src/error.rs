@@ -22,7 +22,11 @@ pub enum Error {
     #[error("config error: {0}")]
     Config(String),
     #[error("i/o error at {path}: {source}")]
-    Io { path: PathBuf, #[source] source: std::io::Error },
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
     #[error(transparent)]
     Other(#[from] anyhow::Error),
 }

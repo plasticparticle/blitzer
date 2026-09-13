@@ -27,7 +27,10 @@ pub enum Browser {
 }
 
 pub fn detect_browser() -> Option<(Browser, PathBuf)> {
-    for (b, names) in [(Browser::Chromium, &["chromium", "chromium-browser", "google-chrome-stable", "google-chrome", "brave", "chrome"][..]), (Browser::Firefox, &["firefox", "firefox-developer-edition", "librewolf", "zen-browser"][..])] {
+    for (b, names) in [
+        (Browser::Chromium, &["chromium", "chromium-browser", "google-chrome-stable", "google-chrome", "brave", "chrome"][..]),
+        (Browser::Firefox, &["firefox", "firefox-developer-edition", "librewolf", "zen-browser"][..]),
+    ] {
         for n in names {
             if let Some(p) = tools::which(n) {
                 return Some((b, p));
@@ -53,9 +56,7 @@ pub fn browser_fullpage(browser: Option<Browser>, url: &str, out: &Path, width: 
     match b {
         Browser::Chromium => {
             // 16384 is Chromium's texture cap; a taller page gets clipped, which we report.
-            cmd.args(["--headless=new", "--hide-scrollbars", "--disable-gpu", &format!("--window-size={width},16384")])
-                .arg(format!("--screenshot={}", out.display()))
-                .arg(url);
+            cmd.args(["--headless=new", "--hide-scrollbars", "--disable-gpu", &format!("--window-size={width},16384")]).arg(format!("--screenshot={}", out.display())).arg(url);
         }
         Browser::Firefox => {
             cmd.args(["--headless", "--screenshot"]).arg(out).arg(format!("--window-size={width}")).arg(url);
@@ -121,7 +122,8 @@ pub fn generic(region: Rect, out: &Path, step_px: u32, max_frames: u32, grim_arg
         if let Some(prev) = frames.last() {
             match find_offset(prev, &img, step_px) {
                 Some(0) | None => {
-                    reason = if frames.len() > 1 { "end of content (no movement)".into() } else { "no scroll movement detected — is ydotoold running and the pointer over scrollable content?".into() };
+                    reason =
+                        if frames.len() > 1 { "end of content (no movement)".into() } else { "no scroll movement detected — is ydotoold running and the pointer over scrollable content?".into() };
                     break;
                 }
                 Some(off) => offsets.push(off),
@@ -171,7 +173,11 @@ pub fn find_offset(prev: &RgbaImage, next: &RgbaImage, expected: u32) -> Option<
         }
     }
     // Reject weak matches (mean abs diff per channel > 12 ≈ different content).
-    if best.0 > 12.0 { None } else { Some(best.1) }
+    if best.0 > 12.0 {
+        None
+    } else {
+        Some(best.1)
+    }
 }
 
 pub fn stitch(frames: &[RgbaImage], offsets: &[u32]) -> RgbaImage {

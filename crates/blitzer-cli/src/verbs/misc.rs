@@ -26,10 +26,31 @@ pub fn doctor(ctx: &Ctx) -> Result<()> {
     v["features"] = features;
     v["version"] = env!("CARGO_PKG_VERSION").into();
     ctx.ok("doctor", v, |v| {
-        let mut s = format!("blitzer {}  wayland: {}  hyprland: {}  theme: {}\nfeatures: ocr={} redact={} scroll={}\n", v["version"].as_str().unwrap_or(""), v["wayland"], v["hyprland"], v["theme_dir"].as_str().unwrap_or("(none)"), v["features"]["ocr"], v["features"]["redact"], v["features"]["scroll"]);
+        let mut s = format!(
+            "blitzer {}  wayland: {}  hyprland: {}  theme: {}\nfeatures: ocr={} redact={} scroll={}\n",
+            v["version"].as_str().unwrap_or(""),
+            v["wayland"],
+            v["hyprland"],
+            v["theme_dir"].as_str().unwrap_or("(none)"),
+            v["features"]["ocr"],
+            v["features"]["redact"],
+            v["features"]["scroll"]
+        );
         for t in v["tools"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
             let found = t["found"].as_bool() == Some(true);
-            s.push_str(&format!("  [{}] {:<26} {}{}\n", if found { "ok" } else if t["required"].as_bool() == Some(true) { "!!" } else { "--" }, t["name"].as_str().unwrap_or(""), t["role"].as_str().unwrap_or(""), if found { String::new() } else { String::from("  (missing)") }));
+            s.push_str(&format!(
+                "  [{}] {:<26} {}{}\n",
+                if found {
+                    "ok"
+                } else if t["required"].as_bool() == Some(true) {
+                    "!!"
+                } else {
+                    "--"
+                },
+                t["name"].as_str().unwrap_or(""),
+                t["role"].as_str().unwrap_or(""),
+                if found { String::new() } else { String::from("  (missing)") }
+            ));
         }
         s.push_str(&format!("  [{}] ydotoold socket (experimental scrolling capture)", if v["ydotoold_socket"].as_bool() == Some(true) { "ok" } else { "--" }));
         s
@@ -56,6 +77,8 @@ pub fn menu_entries(ctx: &Ctx) -> Result<()> {
         ("History", "blitzer history"),
     ];
     let v: Vec<serde_json::Value> = entries.iter().map(|(l, c)| serde_json::json!({"label": l, "exec": c})).collect();
-    ctx.ok("menu-entries", serde_json::json!({"entries": v}), |v| v["entries"].as_array().unwrap().iter().map(|e| format!("{}\t{}", e["label"].as_str().unwrap_or(""), e["exec"].as_str().unwrap_or(""))).collect::<Vec<_>>().join("\n"));
+    ctx.ok("menu-entries", serde_json::json!({"entries": v}), |v| {
+        v["entries"].as_array().unwrap().iter().map(|e| format!("{}\t{}", e["label"].as_str().unwrap_or(""), e["exec"].as_str().unwrap_or(""))).collect::<Vec<_>>().join("\n")
+    });
     Ok(())
 }

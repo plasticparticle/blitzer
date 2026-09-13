@@ -26,12 +26,22 @@ fn pid_file() -> PathBuf {
 
 fn running() -> Option<u32> {
     let pid: u32 = std::fs::read_to_string(pid_file()).ok()?.trim().parse().ok()?;
-    if blitzer_core::record::pid_alive(pid) { Some(pid) } else { None }
+    if blitzer_core::record::pid_alive(pid) {
+        Some(pid)
+    } else {
+        None
+    }
 }
 
 pub fn run(ctx: &Ctx, a: Args) -> Result<()> {
     let action = match a.action.as_str() {
-        "toggle" => if running().is_some() { "stop" } else { "start" },
+        "toggle" => {
+            if running().is_some() {
+                "stop"
+            } else {
+                "start"
+            }
+        }
         "start" | "stop" => a.action.as_str(),
         o => return Err(Error::Usage(format!("cam: expected start|stop|toggle, got {o}"))),
     };

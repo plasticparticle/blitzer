@@ -105,19 +105,7 @@ impl HistoryDb {
         let created = chrono::Local::now().timestamp();
         self.conn.execute(
             "INSERT INTO captures(path,kind,created_at,width,height,duration_ms,geometry,monitor,app_class,title,sha256) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
-            params![
-                e.path.to_string_lossy(),
-                e.kind,
-                created,
-                e.width,
-                e.height,
-                e.duration_ms as i64,
-                e.geometry.map(|g| g.to_slurp()),
-                e.monitor,
-                e.app_class,
-                e.title,
-                sha
-            ],
+            params![e.path.to_string_lossy(), e.kind, created, e.width, e.height, e.duration_ms as i64, e.geometry.map(|g| g.to_slurp()), e.monitor, e.app_class, e.title, sha],
         )?;
         let id = self.conn.last_insert_rowid();
         for t in &e.tags {
@@ -292,7 +280,22 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("screenshot-2026-01-01_00-00-00.png");
         image::RgbaImage::from_pixel(4, 4, image::Rgba([1, 2, 3, 255])).save(&p).unwrap();
-        let id = db.add(&NewEntry { path: p.clone(), kind: "image".into(), width: 4, height: 4, app_class: Some("foot".into()), title: Some("Terminal".into()), tags: vec!["work".into()], ..Default::default() }, false, 64).unwrap();
+        let id = db
+            .add(
+                &NewEntry {
+                    path: p.clone(),
+                    kind: "image".into(),
+                    width: 4,
+                    height: 4,
+                    app_class: Some("foot".into()),
+                    title: Some("Terminal".into()),
+                    tags: vec!["work".into()],
+                    ..Default::default()
+                },
+                false,
+                64,
+            )
+            .unwrap();
         assert_eq!(db.list(10).unwrap().len(), 1);
         assert_eq!(db.search("terminal", 10).unwrap()[0].id, id);
         assert_eq!(db.search("work", 10).unwrap().len(), 1);

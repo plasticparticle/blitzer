@@ -5,9 +5,9 @@
 use crate::state::{core_color, EditorState, Tool};
 use crate::window::Ui;
 use blitzer_annotate::{Color, RectF, Shape};
-use gtk4 as gtk;
 use gtk::prelude::*;
 use gtk::{cairo, gdk, glib};
+use gtk4 as gtk;
 use std::rc::Rc;
 
 pub const MIN_ZOOM: f64 = 0.1;

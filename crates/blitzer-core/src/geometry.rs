@@ -36,7 +36,11 @@ impl Rect {
         let y = self.y.max(o.y);
         let r = self.right().min(o.right());
         let b = self.bottom().min(o.bottom());
-        if r > x && b > y { Some(Rect::new(x, y, r - x, b - y)) } else { None }
+        if r > x && b > y {
+            Some(Rect::new(x, y, r - x, b - y))
+        } else {
+            None
+        }
     }
     pub fn union(&self, o: &Rect) -> Rect {
         let x = self.x.min(o.x);

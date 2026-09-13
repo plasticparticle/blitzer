@@ -3,12 +3,11 @@
 
 use crate::canvas::{self, View};
 use crate::state::{EditorState, Tool};
-use blitzer_annotate::Color;
-use gtk4 as gtk;
-use gtk::prelude::*;
-use gtk::{gdk, gio, glib};
-use libadwaita as adw;
 use adw::prelude::*;
+use blitzer_annotate::Color;
+use gtk::{gdk, gio, glib};
+use gtk4 as gtk;
+use libadwaita as adw;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
