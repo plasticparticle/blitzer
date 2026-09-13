@@ -1,0 +1,513 @@
+//! Screen recording via gpu-screen-recorder (default) or wf-recorder.
+//!
+//! The single source of truth for "are we recording" is a state file in
+//! `$XDG_RUNTIME_DIR/blitzer/recording.json` plus a liveness check on the
+//! recorder pid. The CLI and the daemon both go through this module, so a
+//! recording started from a keybinding can be stopped from Waybar and vice
+//! versa, with or without the daemon.
+
+use crate::config::{AudioMode, Codec, Config, RecordBackend};
+use crate::error::{Error, Result};
+use crate::geometry::Rect;
+use crate::hypr;
+use crate::paths;
+use crate::tools;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::os::unix::process::CommandExt;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum RecordMode {
+    #[default]
+    Region,
+    Window,
+    Output,
+}
+
+impl std::str::FromStr for RecordMode {
+    type Err = Error;
+    fn from_str(s: &str) -> Result<Self> {
+        Ok(match s {
+            "region" | "area" | "" => RecordMode::Region,
+            "window" | "win" => RecordMode::Window,
+            "output" | "display" | "monitor" | "screen" | "full" => RecordMode::Output,
+            other => return Err(Error::Usage(format!("unknown record mode `{other}`"))),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Backend {
+    Gsr,
+    Wf,
+}
+
+impl Backend {
+    pub fn binary(self) -> &'static str {
+        match self {
+            Backend::Gsr => "gpu-screen-recorder",
+            Backend::Wf => "wf-recorder",
+        }
+    }
+    pub fn supports_pause(self) -> bool {
+        matches!(self, Backend::Gsr)
+    }
+}
+
+pub fn resolve_backend(pref: RecordBackend) -> Result<Backend> {
+    match pref {
+        RecordBackend::Gsr => tools::require("gpu-screen-recorder", "pacman -S gpu-screen-recorder").map(|_| Backend::Gsr),
+        RecordBackend::Wf => tools::require("wf-recorder", "pacman -S wf-recorder").map(|_| Backend::Wf),
+        RecordBackend::Auto => {
+            if tools::which("gpu-screen-recorder").is_some() {
+                Ok(Backend::Gsr)
+            } else if tools::which("wf-recorder").is_some() {
+                Ok(Backend::Wf)
+            } else {
+                Err(Error::ToolMissing { tool: "gpu-screen-recorder".into(), hint: Some("pacman -S gpu-screen-recorder (or wf-recorder)".into()) })
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecordRequest {
+    pub mode: RecordMode,
+    pub audio: AudioMode,
+    pub codec: Codec,
+    pub fps: u32,
+    pub gif: bool,
+    pub webcam: bool,
+    pub cursor: bool,
+    pub backend: RecordBackend,
+    pub out: Option<PathBuf>,
+    pub geometry: Option<Rect>,
+    pub notify: bool,
+}
+
+impl RecordRequest {
+    pub fn from_config(cfg: &Config, mode: RecordMode) -> Self {
+        let r = &cfg.record;
+        RecordRequest {
+            mode,
+            audio: r.audio,
+            codec: r.codec,
+            fps: r.fps,
+            gif: r.gif,
+            webcam: r.webcam,
+            cursor: true,
+            backend: r.backend,
+            out: None,
+            geometry: None,
+            notify: r.notify,
+        }
+    }
+}
+
+/// Persisted while a recording runs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecordingState {
+    pub pid: u32,
+    pub backend: Backend,
+    pub path: PathBuf,
+    pub final_path: PathBuf,
+    pub gif: bool,
+    pub started_at: u64,
+    pub paused: bool,
+    pub paused_since: Option<u64>,
+    pub paused_total: u64,
+    pub mode: RecordMode,
+    pub geometry: Option<Rect>,
+    pub monitor: Option<String>,
+    pub webcam_pid: Option<u32>,
+    pub audio: AudioMode,
+    pub waybar_signal: u32,
+}
+
+fn state_file() -> PathBuf {
+    paths::runtime_dir().join("recording.json")
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+pub fn pid_alive(pid: u32) -> bool {
+    // Signal 0 checks existence without sending anything.
+    unsafe { libc::kill(pid as i32, 0) == 0 }
+}
+
+/// Loads the state, discarding it if the recorder died.
+pub fn load_state() -> Option<RecordingState> {
+    let text = std::fs::read_to_string(state_file()).ok()?;
+    let st: RecordingState = serde_json::from_str(&text).ok()?;
+    if pid_alive(st.pid) {
+        Some(st)
+    } else {
+        let _ = std::fs::remove_file(state_file());
+        None
+    }
+}
+
+fn save_state(st: &RecordingState) -> Result<()> {
+    paths::ensure_dir(&paths::runtime_dir())?;
+    let f = state_file();
+    std::fs::write(&f, serde_json::to_vec_pretty(st)?).map_err(|e| Error::io(&f, e))
+}
+
+fn clear_state() {
+    let _ = std::fs::remove_file(state_file());
+}
+
+/// Sends Omarchy's Waybar refresh signal (`pkill -RTMIN+N waybar`).
+pub fn signal_waybar(n: u32) {
+    let _ = Command::new("pkill").arg(format!("-RTMIN+{n}")).arg("waybar").stdout(Stdio::null()).stderr(Stdio::null()).status();
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecordPlan {
+    pub request: RecordRequest,
+    pub backend: Backend,
+    pub path: PathBuf,
+    pub final_path: PathBuf,
+    pub argv: Vec<String>,
+    pub tools: Vec<String>,
+    pub steps: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+fn audio_arg_gsr(a: AudioMode) -> Option<String> {
+    match a {
+        AudioMode::None => None,
+        AudioMode::Mic => Some("default_input".into()),
+        AudioMode::System => Some("default_output".into()),
+        AudioMode::Both => Some("default_output|default_input".into()),
+    }
+}
+
+pub fn plan(cfg: &Config, req: RecordRequest) -> Result<RecordPlan> {
+    let backend = resolve_backend(req.backend)?;
+    let mut warnings = vec![];
+    let dir = paths::screenrecord_dir(cfg.paths.recordings.as_deref());
+    let final_path = match &req.out {
+        Some(p) => p.clone(),
+        None => paths::screenrecord_path(&dir, if req.gif { "gif" } else { "mp4" }),
+    };
+    let path = if req.gif || final_path.extension().map(|e| e == "gif").unwrap_or(false) { final_path.with_extension("mp4") } else { final_path.clone() };
+    let mut tools_needed = vec![backend.binary().to_string()];
+    if req.gif {
+        tools_needed.push("ffmpeg".into());
+    }
+    if backend == Backend::Wf && req.audio == AudioMode::Both {
+        warnings.push("wf-recorder mixes a single source; using system audio".into());
+    }
+    if backend == Backend::Wf && req.codec == Codec::Av1 {
+        warnings.push("wf-recorder AV1 needs a VA-API driver with AV1 encode; falling back may be needed".into());
+    }
+    let argv = build_argv(cfg, &req, backend, &path, req.geometry, None);
+    let steps = vec![
+        match req.mode {
+            RecordMode::Region => "select region (overlay)".to_string(),
+            RecordMode::Window => "hyprctl activewindow → rect".to_string(),
+            RecordMode::Output => "hyprctl monitors → focused monitor".to_string(),
+        },
+        format!("spawn: {}", argv.join(" ")),
+        format!("write state {}", state_file().display()),
+        format!("pkill -RTMIN+{} waybar", cfg.record.waybar_signal),
+    ];
+    Ok(RecordPlan { request: req, backend, path, final_path, argv, tools: tools_needed, steps, warnings })
+}
+
+/// Builds the recorder command line. `geometry`/`monitor` are filled in after selection.
+pub fn build_argv(cfg: &Config, req: &RecordRequest, backend: Backend, path: &Path, geometry: Option<Rect>, monitor: Option<&str>) -> Vec<String> {
+    let mut v: Vec<String> = vec![backend.binary().into()];
+    match backend {
+        Backend::Gsr => {
+            match (geometry, monitor) {
+                (Some(g), _) => {
+                    v.extend(["-w".into(), "region".into(), "-region".into(), format!("{}x{}+{}+{}", g.w, g.h, g.x, g.y)]);
+                }
+                (None, Some(m)) => v.extend(["-w".into(), m.into()]),
+                (None, None) => v.extend(["-w".into(), "<geometry>".into()]),
+            }
+            v.extend(["-f".into(), req.fps.to_string(), "-k".into(), req.codec.gsr_name().into(), "-q".into(), "very_high".into()]);
+            v.extend(["-cursor".into(), if req.cursor { "yes".into() } else { "no".into() }]);
+            if let Some(a) = audio_arg_gsr(req.audio) {
+                v.extend(["-a".into(), a]);
+            }
+            v.extend(cfg.record.gsr_args.iter().cloned());
+            v.extend(["-o".into(), path.to_string_lossy().into_owned()]);
+        }
+        Backend::Wf => {
+            if let Some(g) = geometry {
+                v.extend(["-g".into(), g.to_slurp()]);
+            } else if let Some(m) = monitor {
+                v.extend(["-o".into(), m.into()]);
+            } else {
+                v.extend(["-g".into(), "<geometry>".into()]);
+            }
+            v.extend(["-r".into(), req.fps.to_string(), "-c".into(), req.codec.wf_name().into()]);
+            match req.audio {
+                AudioMode::None => {}
+                AudioMode::Mic => v.push("--audio".into()),
+                AudioMode::System | AudioMode::Both => v.push("--audio=@DEFAULT_MONITOR@".into()),
+            }
+            if !req.cursor {
+                v.push("--no-dmabuf".into());
+            }
+            v.extend(cfg.record.wf_args.iter().cloned());
+            v.extend(["-f".into(), path.to_string_lossy().into_owned()]);
+        }
+    }
+    v
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Status {
+    pub state: String,
+    pub path: Option<PathBuf>,
+    pub elapsed: u64,
+    pub backend: Option<Backend>,
+    pub pid: Option<u32>,
+    /// Ready-made Waybar `custom` module payload.
+    pub waybar: WaybarPayload,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WaybarPayload {
+    pub text: String,
+    pub alt: String,
+    pub class: String,
+    pub tooltip: String,
+}
+
+pub fn elapsed(st: &RecordingState) -> u64 {
+    let mut e = now().saturating_sub(st.started_at).saturating_sub(st.paused_total);
+    if let Some(ps) = st.paused_since {
+        e = e.saturating_sub(now().saturating_sub(ps));
+    }
+    e
+}
+
+pub fn status() -> Status {
+    match load_state() {
+        None => Status { state: "idle".into(), path: None, elapsed: 0, backend: None, pid: None, waybar: WaybarPayload { text: "".into(), alt: "idle".into(), class: "idle".into(), tooltip: "not recording".into() } },
+        Some(st) => {
+            let e = elapsed(&st);
+            let state = if st.paused { "paused" } else { "recording" };
+            let mm = e / 60;
+            let ss = e % 60;
+            Status {
+                state: state.into(),
+                path: Some(st.final_path.clone()),
+                elapsed: e,
+                backend: Some(st.backend),
+                pid: Some(st.pid),
+                waybar: WaybarPayload {
+                    text: if st.paused { "⏸".into() } else { format!("● {mm:02}:{ss:02}") },
+                    alt: state.into(),
+                    class: state.into(),
+                    tooltip: format!("{} → {}", state, st.final_path.display()),
+                },
+            }
+        }
+    }
+}
+
+/// Starts a recording. Selection happens here (region overlay or hyprctl).
+pub fn start(cfg: &Config, plan: &RecordPlan) -> Result<RecordingState> {
+    if let Some(st) = load_state() {
+        return Err(Error::AlreadyRecording(st.final_path));
+    }
+    let palette = crate::theme::Palette::load();
+    let (monitors, clients) = if hypr::available() { (hypr::monitors().unwrap_or_default(), hypr::clients().unwrap_or_default()) } else { (vec![], vec![]) };
+
+    let (geometry, monitor): (Option<Rect>, Option<String>) = match (plan.request.geometry, plan.request.mode) {
+        (Some(g), _) => (Some(g), None),
+        (None, RecordMode::Output) => {
+            let m = monitors.iter().find(|m| m.focused).or_else(|| monitors.first()).ok_or_else(|| Error::Unsupported("no monitors reported".into()))?;
+            (None, Some(m.name.clone()))
+        }
+        (None, RecordMode::Window) => {
+            let w = hypr::active_window()?.ok_or_else(|| Error::Usage("no active window".into()))?;
+            (Some(w.rect()), None)
+        }
+        (None, RecordMode::Region) => {
+            let mut creq = crate::capture::CaptureRequest::from_config(cfg, crate::capture::CaptureMode::Region);
+            creq.freeze = false;
+            let cplan = crate::capture::plan(cfg, creq)?;
+            (Some(crate::capture::select(&cplan, &palette, &monitors, &clients, None)?), None)
+        }
+    };
+    let _ = clients;
+
+    if let Some(parent) = plan.path.parent() {
+        paths::ensure_dir(parent)?;
+    }
+    paths::ensure_dir(&paths::runtime_dir())?;
+    let argv = build_argv(cfg, &plan.request, plan.backend, &plan.path, geometry, monitor.as_deref());
+    let log = std::fs::File::create(paths::runtime_dir().join("recorder.log")).map_err(|e| Error::io(paths::runtime_dir(), e))?;
+    let mut cmd = Command::new(&argv[0]);
+    cmd.args(&argv[1..]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(log);
+    // New session so the recorder survives the CLI and does not get the
+    // terminal's SIGINT; we stop it explicitly.
+    cmd.process_group(0);
+    let child = cmd.spawn().map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { Error::ToolMissing { tool: argv[0].clone(), hint: None } } else { Error::Other(anyhow::anyhow!("spawn recorder: {e}")) })?;
+    let pid = child.id();
+    // Give it a moment to fail fast (bad args, no permission) so the user sees it.
+    std::thread::sleep(Duration::from_millis(300));
+    if !pid_alive(pid) {
+        let stderr = std::fs::read_to_string(paths::runtime_dir().join("recorder.log")).unwrap_or_default();
+        return Err(Error::ToolFailed { tool: argv[0].clone(), status: -1, stderr: stderr.trim().to_string() });
+    }
+
+    let webcam_pid = if plan.request.webcam {
+        Command::new(tools::which("blitzer-cam").unwrap_or_else(|| "blitzer-cam".into()))
+            .args(["--corner", &cfg.record.webcam_corner, "--size", &cfg.record.webcam_size])
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+            .spawn().ok().map(|c| c.id())
+    } else {
+        None
+    };
+
+    let st = RecordingState {
+        pid,
+        backend: plan.backend,
+        path: plan.path.clone(),
+        final_path: plan.final_path.clone(),
+        gif: plan.request.gif,
+        started_at: now(),
+        paused: false,
+        paused_since: None,
+        paused_total: 0,
+        mode: plan.request.mode,
+        geometry,
+        monitor,
+        webcam_pid,
+        audio: plan.request.audio,
+        waybar_signal: cfg.record.waybar_signal,
+    };
+    save_state(&st)?;
+    signal_waybar(cfg.record.waybar_signal);
+    if plan.request.notify {
+        crate::notify::notify("Recording", Some(&format!("{} · stop with the same shortcut", plan.backend.binary())), None);
+    }
+    Ok(st)
+}
+
+/// Stops the running recording, post-processes (GIF) and returns the final path.
+pub fn stop(cfg: &Config) -> Result<RecordingState> {
+    let mut st = load_state().ok_or(Error::NotRecording)?;
+    if st.paused && st.backend.supports_pause() {
+        // Unpause first so the encoder flushes cleanly.
+        unsafe { libc::kill(st.pid as i32, libc::SIGUSR2) };
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    unsafe { libc::kill(st.pid as i32, libc::SIGINT) };
+    let t0 = Instant::now();
+    while pid_alive(st.pid) && t0.elapsed() < Duration::from_secs(15) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if pid_alive(st.pid) {
+        unsafe { libc::kill(st.pid as i32, libc::SIGTERM) };
+    }
+    if let Some(wp) = st.webcam_pid {
+        unsafe { libc::kill(wp as i32, libc::SIGTERM) };
+    }
+    clear_state();
+    signal_waybar(st.waybar_signal);
+
+    if st.gif {
+        match to_gif(&st.path, &st.final_path, cfg.record.gif_fps, cfg.record.gif_max_width) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(&st.path);
+            }
+            Err(e) => {
+                log::warn!("gif conversion failed: {e}; keeping mp4");
+                st.final_path = st.path.clone();
+            }
+        }
+    }
+    if cfg.record.notify {
+        crate::notify::notify("Geblitzt.", Some(&st.final_path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()), None);
+    }
+    Ok(st)
+}
+
+pub fn pause() -> Result<RecordingState> {
+    let mut st = load_state().ok_or(Error::NotRecording)?;
+    if !st.backend.supports_pause() {
+        return Err(Error::Unsupported(format!("{} cannot pause", st.backend.binary())));
+    }
+    if st.paused {
+        return Ok(st);
+    }
+    unsafe { libc::kill(st.pid as i32, libc::SIGUSR2) };
+    st.paused = true;
+    st.paused_since = Some(now());
+    save_state(&st)?;
+    signal_waybar(st.waybar_signal);
+    Ok(st)
+}
+
+pub fn resume() -> Result<RecordingState> {
+    let mut st = load_state().ok_or(Error::NotRecording)?;
+    if !st.paused {
+        return Ok(st);
+    }
+    unsafe { libc::kill(st.pid as i32, libc::SIGUSR2) };
+    st.paused = false;
+    if let Some(ps) = st.paused_since.take() {
+        st.paused_total += now().saturating_sub(ps);
+    }
+    save_state(&st)?;
+    signal_waybar(st.waybar_signal);
+    Ok(st)
+}
+
+/// MP4 → GIF with a two-pass palette for decent quality.
+pub fn to_gif(input: &Path, output: &Path, fps: u32, max_width: u32) -> Result<()> {
+    tools::require("ffmpeg", "pacman -S ffmpeg")?;
+    let filter = format!("fps={fps},scale='min({max_width},iw)':-1:flags=lanczos,split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle");
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-y", "-loglevel", "error", "-i"]).arg(input).args(["-vf", &filter, "-loop", "0"]).arg(output);
+    tools::run_cmd("ffmpeg", &mut cmd, None).map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn gsr_argv_region_and_audio() {
+        let cfg = Config::default();
+        let mut req = RecordRequest::from_config(&cfg, RecordMode::Region);
+        req.audio = AudioMode::Both;
+        let v = build_argv(&cfg, &req, Backend::Gsr, Path::new("/tmp/x.mp4"), Some(Rect::new(10, 20, 300, 200)), None);
+        let s = v.join(" ");
+        assert!(s.starts_with("gpu-screen-recorder -w region -region 300x200+10+20"), "{s}");
+        assert!(s.contains("-a default_output|default_input"), "{s}");
+        assert!(s.ends_with("-o /tmp/x.mp4"));
+        let v = build_argv(&cfg, &req, Backend::Gsr, Path::new("/tmp/x.mp4"), None, Some("DP-1"));
+        assert_eq!(&v[1..3], &["-w", "DP-1"]);
+    }
+    #[test]
+    fn wf_argv() {
+        let cfg = Config::default();
+        let mut req = RecordRequest::from_config(&cfg, RecordMode::Region);
+        req.audio = AudioMode::System;
+        let v = build_argv(&cfg, &req, Backend::Wf, Path::new("/tmp/x.mp4"), Some(Rect::new(1, 2, 3, 4)), None);
+        assert_eq!(&v[1..3], &["-g", "1,2 3x4"]);
+        assert!(v.contains(&"--audio=@DEFAULT_MONITOR@".to_string()));
+    }
+    #[test]
+    fn status_idle_without_state() {
+        std::env::set_var("XDG_RUNTIME_DIR", tempfile::tempdir().unwrap().keep());
+        let s = status();
+        assert_eq!(s.state, "idle");
+        assert_eq!(s.waybar.class, "idle");
+    }
+}

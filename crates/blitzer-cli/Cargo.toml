@@ -1,0 +1,13 @@
+[package]
+name = "blitzer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "blitzer"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+blitzer-core = { path = "../blitzer-core" }

@@ -1,0 +1,22 @@
+[package]
+name = "blitzer-annotate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Non-destructive annotation layer model and renderer for blitzer (.blitz)"
+
+[dependencies]
+anyhow.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tiny-skia.workspace = true
+png.workspace = true
+sha2.workspace = true
+hex.workspace = true
+fontdb.workspace = true
+fontdue.workspace = true
+log.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

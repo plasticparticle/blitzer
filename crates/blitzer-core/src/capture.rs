@@ -1,0 +1,541 @@
+//! Still capture: selection → grab → post actions.
+//!
+//! Everything here is a plan first (`CapturePlan`, serialisable, printed by
+//! `--dry-run`) and an execution second, so the CLI and the daemon share one
+//! code path.
+
+use crate::config::{Config, CursorMode, OverlayKind, PostAction};
+use crate::error::{Error, Result};
+use crate::geometry::Rect;
+use crate::hypr;
+use crate::paths;
+use crate::theme::Palette;
+use crate::tools;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum CaptureMode {
+    /// Region overlay; a click without drag picks the window under the cursor.
+    #[default]
+    Smart,
+    Region,
+    Window,
+    /// The focused monitor.
+    Output,
+    /// All monitors.
+    Screen,
+}
+
+impl std::str::FromStr for CaptureMode {
+    type Err = Error;
+    fn from_str(s: &str) -> Result<Self> {
+        Ok(match s {
+            "smart" | "" => CaptureMode::Smart,
+            "region" | "area" => CaptureMode::Region,
+            "window" | "win" => CaptureMode::Window,
+            "output" | "display" | "monitor" => CaptureMode::Output,
+            "screen" | "full" | "fullscreen" | "all" => CaptureMode::Screen,
+            other => return Err(Error::Usage(format!("unknown capture mode `{other}`"))),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CaptureRequest {
+    pub mode: CaptureMode,
+    pub delay_ms: u64,
+    pub cursor: CursorMode,
+    pub overlay: OverlayKind,
+    pub freeze: bool,
+    pub snap_windows: bool,
+    pub actions: Vec<PostAction>,
+    pub editor: String,
+    /// Explicit output path; `None` → timestamped in the screenshot dir.
+    pub out: Option<PathBuf>,
+    /// Pre-selected geometry (skips the overlay).
+    pub geometry: Option<Rect>,
+    pub notify: bool,
+}
+
+impl CaptureRequest {
+    pub fn from_config(cfg: &Config, mode: CaptureMode) -> Self {
+        let c = &cfg.capture;
+        CaptureRequest {
+            mode,
+            delay_ms: c.delay_ms,
+            cursor: c.cursor,
+            overlay: c.overlay,
+            freeze: c.freeze,
+            snap_windows: c.snap_windows,
+            actions: c.actions.clone(),
+            editor: c.editor.clone(),
+            out: None,
+            geometry: None,
+            notify: c.notify,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Selector {
+    /// Geometry already known.
+    Fixed,
+    Native,
+    Slurp,
+    ActiveWindow,
+    FocusedOutput,
+    AllOutputs,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CapturePlan {
+    pub request: CaptureRequest,
+    pub selector: Selector,
+    pub geometry: Option<Rect>,
+    pub path: PathBuf,
+    pub persistent: bool,
+    pub hide_cursor: bool,
+    pub grim_args: Vec<String>,
+    pub tools: Vec<String>,
+    pub steps: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct CaptureResult {
+    pub path: PathBuf,
+    pub geometry: Rect,
+    pub width: u32,
+    pub height: u32,
+    pub copied: bool,
+    pub edited: bool,
+    pub pinned: bool,
+    pub share_url: Option<String>,
+    pub duration_ms: u64,
+    pub app_class: Option<String>,
+    pub title: Option<String>,
+    pub monitor: Option<String>,
+    pub warnings: Vec<String>,
+}
+
+pub fn native_overlay_available() -> bool {
+    tools::which("blitzer-overlay").is_some() || std::env::var_os("BLITZER_OVERLAY_BIN").is_some()
+}
+
+fn overlay_bin() -> PathBuf {
+    std::env::var_os("BLITZER_OVERLAY_BIN").map(PathBuf::from).or_else(|| tools::which("blitzer-overlay")).unwrap_or_else(|| PathBuf::from("blitzer-overlay"))
+}
+
+pub fn plan(cfg: &Config, req: CaptureRequest) -> Result<CapturePlan> {
+    let selector = if req.geometry.is_some() {
+        Selector::Fixed
+    } else {
+        match req.mode {
+            CaptureMode::Smart | CaptureMode::Region => match req.overlay {
+                OverlayKind::Native => Selector::Native,
+                OverlayKind::Slurp => Selector::Slurp,
+                OverlayKind::Auto => {
+                    if native_overlay_available() { Selector::Native } else { Selector::Slurp }
+                }
+            },
+            CaptureMode::Window => Selector::ActiveWindow,
+            CaptureMode::Output => Selector::FocusedOutput,
+            CaptureMode::Screen => Selector::AllOutputs,
+        }
+    };
+    let persistent = req.actions.contains(&PostAction::Save) || req.out.is_some() || req.actions.contains(&PostAction::Edit);
+    let path = match &req.out {
+        Some(p) => p.clone(),
+        None if persistent => paths::screenshot_path(&paths::screenshot_dir(cfg.paths.screenshots.as_deref())),
+        None => paths::runtime_dir().join(format!("capture-{}.png", std::process::id())),
+    };
+    let hide_cursor = matches!(req.cursor, CursorMode::Auto | CursorMode::Exclude);
+    let mut grim_args: Vec<String> = cfg.capture.grim_args.clone();
+    if req.cursor == CursorMode::Include {
+        grim_args.push("-c".into());
+    }
+    let mut tools_needed = vec!["grim".to_string()];
+    match selector {
+        Selector::Native => tools_needed.push("blitzer-overlay".into()),
+        Selector::Slurp => tools_needed.push("slurp".into()),
+        _ => {}
+    }
+    if req.actions.contains(&PostAction::Copy) {
+        tools_needed.push("wl-copy".into());
+    }
+    let mut steps = vec![];
+    if req.delay_ms > 0 {
+        steps.push(format!("wait {} ms", req.delay_ms));
+    }
+    if hide_cursor && hypr::available() {
+        steps.push("hyprctl keyword cursor:no_hardware_cursors true (restored afterwards)".into());
+    }
+    steps.push(match selector {
+        Selector::Fixed => format!("use geometry {}", req.geometry.unwrap()),
+        Selector::Native => format!("blitzer-overlay{} with window rects from hyprctl", if req.freeze { " --freeze <grim frame>" } else { "" }),
+        Selector::Slurp => "slurp -r < hyprctl window rects".into(),
+        Selector::ActiveWindow => "hyprctl activewindow → rect".into(),
+        Selector::FocusedOutput => "hyprctl monitors → focused monitor rect".into(),
+        Selector::AllOutputs => "grim (all outputs)".into(),
+    });
+    steps.push(format!("grim {} -g <geometry> {}", grim_args.join(" "), path.display()));
+    for a in &req.actions {
+        steps.push(format!("post: {a:?}"));
+    }
+    Ok(CapturePlan { geometry: req.geometry, request: req, selector, path, persistent, hide_cursor, grim_args, tools: tools_needed, steps })
+}
+
+/// A full-screen frame grabbed before the overlay is shown.
+pub struct FrozenFrame {
+    pub path: PathBuf,
+    pub layout: Rect,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl FrozenFrame {
+    pub fn scale(&self) -> f64 {
+        if self.layout.w > 0 { self.width as f64 / self.layout.w as f64 } else { 1.0 }
+    }
+}
+
+impl Drop for FrozenFrame {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn layout_rect(monitors: &[hypr::Monitor]) -> Rect {
+    monitors.iter().map(hypr::Monitor::rect).reduce(|a, b| a.union(&b)).unwrap_or_default()
+}
+
+/// Grabs all outputs as PPM (fast to write and parse) into the runtime dir.
+pub fn grab_frozen(monitors: &[hypr::Monitor], grim_args: &[String]) -> Result<FrozenFrame> {
+    paths::ensure_dir(&paths::runtime_dir())?;
+    let path = paths::runtime_dir().join(format!("frozen-{}.ppm", std::process::id()));
+    tools::require("grim", "pacman -S grim")?;
+    let mut cmd = Command::new("grim");
+    cmd.args(grim_args).args(["-t", "ppm"]).arg(&path);
+    tools::run_cmd("grim", &mut cmd, None)?;
+    let (width, height) = ppm_dims(&path)?;
+    Ok(FrozenFrame { path, layout: layout_rect(monitors), width, height })
+}
+
+fn ppm_dims(path: &Path) -> Result<(u32, u32)> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).map_err(|e| Error::io(path, e))?;
+    let mut head = [0u8; 64];
+    let n = f.read(&mut head).map_err(|e| Error::io(path, e))?;
+    let s = String::from_utf8_lossy(&head[..n]);
+    let mut it = s.split_whitespace();
+    if it.next() != Some("P6") {
+        return Err(Error::Other(anyhow::anyhow!("grim did not produce a P6 ppm")));
+    }
+    let w = it.next().and_then(|v| v.parse().ok()).ok_or_else(|| anyhow::anyhow!("bad ppm header"))?;
+    let h = it.next().and_then(|v| v.parse().ok()).ok_or_else(|| anyhow::anyhow!("bad ppm header"))?;
+    Ok((w, h))
+}
+
+/// Crops `geometry` (layout coordinates) out of a frozen frame into `out` as PNG.
+pub fn crop_frozen(frame: &FrozenFrame, geometry: Rect, out: &Path) -> Result<(u32, u32)> {
+    let img = image::open(&frame.path).map_err(|e| anyhow::anyhow!("decode frozen frame: {e}"))?;
+    let s = frame.scale();
+    let rel = geometry.relative_to(&frame.layout);
+    let x = ((rel.x as f64) * s).round().max(0.0) as u32;
+    let y = ((rel.y as f64) * s).round().max(0.0) as u32;
+    let w = ((rel.w as f64) * s).round() as u32;
+    let h = ((rel.h as f64) * s).round() as u32;
+    let w = w.min(frame.width.saturating_sub(x)).max(1);
+    let h = h.min(frame.height.saturating_sub(y)).max(1);
+    let cropped = img.crop_imm(x, y, w, h);
+    if let Some(parent) = out.parent() {
+        paths::ensure_dir(parent)?;
+    }
+    cropped.save_with_format(out, image::ImageFormat::Png).map_err(|e| anyhow::anyhow!("write {}: {e}", out.display()))?;
+    Ok((w, h))
+}
+
+/// Runs the selection overlay and returns the chosen geometry.
+pub fn select(plan: &CapturePlan, palette: &Palette, monitors: &[hypr::Monitor], clients: &[hypr::Client], frozen: Option<&FrozenFrame>) -> Result<Rect> {
+    match plan.selector {
+        Selector::Fixed => plan.geometry.ok_or_else(|| Error::Usage("no geometry".into())),
+        Selector::ActiveWindow => {
+            if let Some(w) = hypr::active_window()? {
+                return Ok(w.rect());
+            }
+            let cp = hypr::cursor_pos()?;
+            hypr::window_at(clients, monitors, cp.x, cp.y).map(|c| c.rect()).ok_or_else(|| Error::Usage("no active window".into()))
+        }
+        Selector::FocusedOutput => monitors.iter().find(|m| m.focused).or_else(|| monitors.first()).map(hypr::Monitor::rect).ok_or_else(|| Error::Unsupported("no monitors reported".into())),
+        Selector::AllOutputs => Ok(layout_rect(monitors)),
+        Selector::Slurp => select_slurp(plan, palette, clients, monitors),
+        Selector::Native => select_native(plan, palette, clients, monitors, frozen),
+    }
+}
+
+fn rects_stdin(plan: &CapturePlan, clients: &[hypr::Client], monitors: &[hypr::Monitor]) -> String {
+    if !plan.request.snap_windows {
+        return String::new();
+    }
+    hypr::snap_rects(clients, monitors).iter().map(|r| format!("{}\n", r.to_slurp())).collect()
+}
+
+fn select_slurp(plan: &CapturePlan, palette: &Palette, clients: &[hypr::Client], monitors: &[hypr::Monitor]) -> Result<Rect> {
+    tools::require("slurp", "pacman -S slurp")?;
+    let rects = rects_stdin(plan, clients, monitors);
+    let hexa = |c: crate::theme::Color| c.to_hex().trim_start_matches('#').to_string();
+    let mut cmd = Command::new("slurp");
+    cmd.args(["-d", "-w", "2", "-f", "%x,%y %wx%h"])
+        .args(["-b", &format!("{}", hexa(palette.dim()))])
+        .args(["-c", &hexa(palette.accent)])
+        .args(["-s", &hexa(palette.accent.with_alpha(40))])
+        .args(["-B", &hexa(palette.background.with_alpha(60))]);
+    if !rects.is_empty() {
+        cmd.arg("-r");
+    }
+    let out = match tools::run_cmd("slurp", &mut cmd, Some(rects.as_bytes())) {
+        Ok(o) => o,
+        Err(Error::ToolFailed { status: 1, .. }) => return Err(Error::Cancelled),
+        Err(e) => return Err(e),
+    };
+    let s = String::from_utf8_lossy(&out.stdout);
+    s.trim().parse::<Rect>().map_err(|e| Error::Other(anyhow::anyhow!("{e}")))
+}
+
+fn select_native(plan: &CapturePlan, palette: &Palette, clients: &[hypr::Client], monitors: &[hypr::Monitor], frozen: Option<&FrozenFrame>) -> Result<Rect> {
+    let rects = rects_stdin(plan, clients, monitors);
+    let mut cmd = Command::new(overlay_bin());
+    cmd.arg("--mode").arg(if plan.request.mode == CaptureMode::Smart { "smart" } else { "region" });
+    cmd.arg("--palette").arg(serde_json::to_string(palette)?);
+    if let Some(f) = frozen {
+        cmd.arg("--freeze").arg(&f.path).arg("--layout").arg(f.layout.to_slurp());
+    }
+    if !rects.is_empty() {
+        cmd.arg("--rects-stdin");
+    }
+    let out = match tools::run_cmd("blitzer-overlay", &mut cmd, Some(rects.as_bytes())) {
+        Ok(o) => o,
+        Err(Error::ToolFailed { status: 3, .. }) => return Err(Error::Cancelled),
+        Err(Error::ToolMissing { .. }) => {
+            log::warn!("blitzer-overlay not found, falling back to slurp");
+            return select_slurp(plan, palette, clients, monitors);
+        }
+        Err(e) => return Err(e),
+    };
+    let s = String::from_utf8_lossy(&out.stdout);
+    s.trim().parse::<Rect>().map_err(|e| Error::Other(anyhow::anyhow!("{e}")))
+}
+
+/// `grim -g` into `out`. Returns image dimensions.
+pub fn grab(geometry: Rect, grim_args: &[String], out: &Path) -> Result<(u32, u32)> {
+    tools::require("grim", "pacman -S grim")?;
+    if let Some(parent) = out.parent() {
+        paths::ensure_dir(parent)?;
+    }
+    let mut cmd = Command::new("grim");
+    cmd.args(grim_args).args(["-g", &geometry.to_slurp()]).arg(out);
+    tools::run_cmd("grim", &mut cmd, None)?;
+    let (w, h) = image::image_dimensions(out).map_err(|e| anyhow::anyhow!("read {}: {e}", out.display()))?;
+    Ok((w, h))
+}
+
+/// Executes the plan. `on_selected` is invoked with the geometry before the
+/// grab (the daemon uses it to emit progress).
+pub fn execute(cfg: &Config, plan: &CapturePlan) -> Result<CaptureResult> {
+    let t0 = Instant::now();
+    let palette = Palette::load();
+    let mut result = CaptureResult { path: plan.path.clone(), ..Default::default() };
+
+    if plan.request.delay_ms > 0 {
+        if plan.request.notify && plan.request.delay_ms >= 1000 {
+            crate::notify::notify(&format!("Capture in {} s", plan.request.delay_ms / 1000), None, None);
+        }
+        std::thread::sleep(Duration::from_millis(plan.request.delay_ms));
+    }
+
+    let (monitors, clients) = if hypr::available() {
+        (hypr::monitors().unwrap_or_default(), hypr::clients().unwrap_or_default())
+    } else {
+        (vec![], vec![])
+    };
+    if monitors.is_empty() && matches!(plan.selector, Selector::FocusedOutput | Selector::AllOutputs | Selector::ActiveWindow) {
+        // Without Hyprland we can still do a full grab.
+        if plan.selector == Selector::ActiveWindow {
+            return Err(Error::Unsupported("window capture needs Hyprland".into()));
+        }
+    }
+
+    let _cursor = if plan.hide_cursor { hypr::CursorGuard::hide() } else { hypr::CursorGuard::noop() };
+
+    let frozen = if plan.selector == Selector::Native && plan.request.freeze && !monitors.is_empty() {
+        match grab_frozen(&monitors, &plan.grim_args) {
+            Ok(f) => Some(f),
+            Err(e) => {
+                result.warnings.push(format!("frozen frame failed, live overlay: {e}"));
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    let geometry = if plan.selector == Selector::AllOutputs && monitors.is_empty() {
+        // grim without -g grabs everything.
+        Rect::default()
+    } else {
+        select(plan, &palette, &monitors, &clients, frozen.as_ref())?
+    };
+    if geometry.is_empty() && plan.selector != Selector::AllOutputs {
+        return Err(Error::Cancelled);
+    }
+
+    let (w, h) = match &frozen {
+        Some(f) => crop_frozen(f, geometry, &plan.path)?,
+        None if geometry.is_empty() => {
+            tools::require("grim", "pacman -S grim")?;
+            let mut cmd = Command::new("grim");
+            cmd.args(&plan.grim_args).arg(&plan.path);
+            tools::run_cmd("grim", &mut cmd, None)?;
+            image::image_dimensions(&plan.path).map_err(|e| anyhow::anyhow!("{e}"))?
+        }
+        None => grab(geometry, &plan.grim_args, &plan.path)?,
+    };
+    drop(frozen);
+    drop(_cursor);
+
+    result.geometry = geometry;
+    result.width = w;
+    result.height = h;
+    if let Some(m) = monitors.iter().find(|m| m.rect().intersect(&geometry).is_some()) {
+        result.monitor = Some(m.name.clone());
+    }
+    let cx = geometry.x + geometry.w / 2;
+    let cy = geometry.y + geometry.h / 2;
+    if let Some(c) = hypr::window_at(&clients, &monitors, cx, cy) {
+        result.app_class = Some(c.class);
+        result.title = Some(c.title);
+    }
+
+    run_post_actions(cfg, plan, &mut result);
+    if !plan.persistent {
+        let _ = std::fs::remove_file(&plan.path);
+    }
+    result.duration_ms = t0.elapsed().as_millis() as u64;
+    Ok(result)
+}
+
+fn run_post_actions(cfg: &Config, plan: &CapturePlan, result: &mut CaptureResult) {
+    for action in &plan.request.actions {
+        match action {
+            PostAction::Save => {}
+            PostAction::Copy => match crate::clipboard::copy_file(&plan.path, "image/png") {
+                Ok(()) => result.copied = true,
+                Err(e) => result.warnings.push(format!("copy: {e}")),
+            },
+            PostAction::Notify => {
+                if plan.request.notify {
+                    crate::notify::notify(crate::NOTIFY_CAPTURED, Some(&plan.path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()), Some(&plan.path));
+                }
+            }
+            PostAction::Edit => match open_editor(&plan.request.editor, &plan.path) {
+                Ok(()) => result.edited = true,
+                Err(e) => result.warnings.push(format!("edit: {e}")),
+            },
+            PostAction::Pin => match Command::new(tools::which("blitzer-pin").unwrap_or_else(|| "blitzer-pin".into())).arg(&plan.path).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+                Ok(_) => result.pinned = true,
+                Err(e) => result.warnings.push(format!("pin: {e}")),
+            },
+            PostAction::Share => match cfg.share.command.as_deref() {
+                Some(cmd) => match crate::share::share(cmd, &plan.path) {
+                    Ok(url) => {
+                        if cfg.share.copy_url {
+                            let _ = crate::clipboard::copy_text(&url);
+                        }
+                        result.share_url = Some(url);
+                    }
+                    Err(e) => result.warnings.push(format!("share: {e}")),
+                },
+                None => result.warnings.push("share: no share.command configured".into()),
+            },
+        }
+    }
+}
+
+/// Opens `file` in the configured editor. `internal` → blitzer-editor,
+/// `satty` → satty with Omarchy's flags, otherwise a shell command with `{file}`.
+pub fn open_editor(editor: &str, file: &Path) -> Result<()> {
+    let mut cmd = match editor {
+        "internal" | "" => {
+            let bin = std::env::var_os("BLITZER_EDITOR_BIN").map(PathBuf::from).or_else(|| tools::which("blitzer-editor")).ok_or_else(|| Error::ToolMissing { tool: "blitzer-editor".into(), hint: Some("build with the `editor` feature".into()) })?;
+            let mut c = Command::new(bin);
+            c.arg(file);
+            c
+        }
+        "satty" => {
+            tools::require("satty", "pacman -S satty")?;
+            let mut c = Command::new("satty");
+            c.args(["--filename"]).arg(file).arg("--output-filename").arg(file).args(["--early-exit", "--actions-on-enter", "save-to-clipboard", "--save-after-copy", "--copy-command", "wl-copy"]);
+            c
+        }
+        custom => {
+            let mut c = Command::new("sh");
+            c.arg("-c").arg(custom.replace("{file}", &crate::share::shell_quote(&file.to_string_lossy())));
+            c
+        }
+    };
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    // Detach: the editor outlives the CLI.
+    cmd.spawn().map_err(|e| Error::Other(anyhow::anyhow!("spawn editor: {e}")))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn plan_selects_backend_and_path() {
+        let cfg = Config::default();
+        let mut req = CaptureRequest::from_config(&cfg, CaptureMode::Region);
+        req.overlay = OverlayKind::Slurp;
+        let p = plan(&cfg, req).unwrap();
+        assert_eq!(p.selector, Selector::Slurp);
+        assert!(p.persistent);
+        assert!(p.path.file_name().unwrap().to_string_lossy().starts_with("screenshot-"));
+        assert!(p.hide_cursor);
+        let mut req = CaptureRequest::from_config(&cfg, CaptureMode::Region);
+        req.geometry = Some(Rect::new(1, 2, 3, 4));
+        req.actions = vec![PostAction::Copy];
+        let p = plan(&cfg, req).unwrap();
+        assert_eq!(p.selector, Selector::Fixed);
+        assert!(!p.persistent, "copy-only captures are not persisted");
+    }
+    #[test]
+    fn crop_scales_by_frame_scale() {
+        let dir = tempfile::tempdir().unwrap();
+        let ppm = dir.path().join("f.ppm");
+        // 20x10 image (scale 2 of a 10x5 layout), gradient by x.
+        let mut data = format!("P6\n20 10\n255\n").into_bytes();
+        for _y in 0..10 {
+            for x in 0..20u8 {
+                data.extend_from_slice(&[x * 10, 0, 0]);
+            }
+        }
+        std::fs::write(&ppm, data).unwrap();
+        let frame = FrozenFrame { path: ppm, layout: Rect::new(0, 0, 10, 5), width: 20, height: 10 };
+        assert_eq!(frame.scale(), 2.0);
+        let out = dir.path().join("o.png");
+        let (w, h) = crop_frozen(&frame, Rect::new(2, 1, 3, 2), &out).unwrap();
+        assert_eq!((w, h), (6, 4));
+        let img = image::open(&out).unwrap().to_rgb8();
+        assert_eq!(img.get_pixel(0, 0)[0], 40, "crop starts at x=4 in frame pixels");
+    }
+    #[test]
+    fn mode_parsing() {
+        assert_eq!("display".parse::<CaptureMode>().unwrap(), CaptureMode::Output);
+        assert!("nope".parse::<CaptureMode>().is_err());
+    }
+}

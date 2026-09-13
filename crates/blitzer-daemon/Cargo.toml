@@ -1,0 +1,13 @@
+[package]
+name = "blitzer-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "blitzer-daemon"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+blitzer-core = { path = "../blitzer-core" }

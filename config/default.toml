@@ -1,0 +1,69 @@
+# blitzer configuration — ~/.config/blitzer/config.toml
+# Every key is optional; this file documents the defaults.
+# Precedence: defaults < this file < OMARCHY_*/XDG_* environment < CLI flags.
+
+[paths]
+# screenshots = "~/Pictures"     # default: $OMARCHY_SCREENSHOT_DIR, then XDG_PICTURES_DIR
+# recordings  = "~/Videos"       # default: $OMARCHY_SCREENRECORD_DIR, then XDG_VIDEOS_DIR
+
+[capture]
+cursor = "auto"          # auto | include | exclude  (auto = Omarchy behaviour: hidden)
+overlay = "auto"         # auto | native | slurp
+freeze = true            # native overlay shows a frozen frame and crops from it
+snap_windows = true      # snap selection to hyprctl window rectangles
+delay_ms = 0
+actions = ["save", "copy", "notify"]   # save | copy | edit | pin | share | notify
+editor = "internal"      # internal | satty | "<command with {file}>"
+notify = true
+grim_args = []
+
+[record]
+backend = "auto"         # auto | gsr (gpu-screen-recorder) | wf (wf-recorder)
+audio = "none"           # none | mic | system | both
+codec = "h264"           # h264 | hevc | av1
+fps = 60
+waybar_signal = 8        # Omarchy's custom/screenrecording-indicator listens on RTMIN+8
+notify = true
+gif = false
+gif_fps = 15
+gif_max_width = 1280
+webcam = false
+webcam_corner = "br"     # tl | tr | bl | br
+webcam_size = "m"        # s | m | l
+gsr_args = []
+wf_args = []
+
+[editor]
+stroke_width = 6.0
+font_family = "sans-serif"
+font_size = 28.0
+colors = ["theme:accent", "#ff5555", "#f1fa8c", "#50fa7b", "#ffffff", "#000000"]
+shadow = false
+border_radius = 0.0
+autosave_blitz = true
+
+[history]
+enabled = true
+thumbnails = true
+thumb_size = 256
+ocr_index = false        # full-text index of every capture's OCR. Privacy: opt-in.
+max_entries = 5000
+
+[share]
+# command = "curl -s -F 'file=@{file}' https://0x0.st"   # must print a URL on stdout
+copy_url = true
+
+[ocr]
+lang = "deu+eng"
+engine = "tesseract"
+
+[experimental]
+scroll_capture = false   # ydotool-driven scroll + stitch; needs ydotoold
+scroll_step_px = 400
+scroll_max_frames = 40
+
+# [[profile]]
+# name = "docs"
+# [profile.capture]
+# delay_ms = 2000
+# actions = ["save", "edit"]
