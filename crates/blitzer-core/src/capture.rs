@@ -453,9 +453,10 @@ pub fn execute(cfg: &Config, plan: &CapturePlan) -> Result<CaptureResult> {
     };
 
     // Slurp path: Omarchy-style frozen frame via hyprpicker, kept alive until grim is done.
-    let _freeze = if plan.selector == Selector::Slurp && plan.request.freeze { Freeze::start() } else { Freeze::none() };
-    if _freeze.active() {
-        result.warnings.clear();
+    let want_freeze = plan.selector == Selector::Slurp && plan.request.freeze;
+    let _freeze = if want_freeze { Freeze::start() } else { Freeze::none() };
+    if want_freeze && !_freeze.active() {
+        result.warnings.push("hyprpicker not installed: selecting on the live desktop instead of a frozen frame".into());
     }
 
     let geometry = if plan.selector == Selector::AllOutputs && monitors.is_empty() {

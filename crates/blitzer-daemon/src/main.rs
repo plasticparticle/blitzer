@@ -383,6 +383,12 @@ struct PinIface {
     next: Arc<Mutex<u32>>,
 }
 
+/// A poisoned mutex would otherwise disable pinning for the rest of the
+/// daemon's life; the guarded data is a plain map, so recovering is safe.
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[interface(name = "org.omarchy.Blitzer.Pin")]
 impl PinIface {
     /// Options: at (s "X,Y"), scale (s or d).
@@ -397,15 +403,15 @@ impl PinIface {
             cmd.args(["--scale", &s]);
         }
         let child = cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().map_err(|e| fdo::Error::Failed(e.to_string()))?;
-        let mut n = self.next.lock().unwrap();
+        let mut n = lock(&self.next);
         *n += 1;
         let id = *n;
-        self.pins.lock().unwrap().insert(id, child);
+        lock(&self.pins).insert(id, child);
         Ok(id)
     }
 
     async fn unpin(&self, id: u32) -> fdo::Result<()> {
-        let mut pins = self.pins.lock().unwrap();
+        let mut pins = lock(&self.pins);
         let mut child = pins.remove(&id).ok_or_else(|| fdo::Error::InvalidArgs(format!("no pin {id}")))?;
         let _ = child.kill();
         let _ = child.wait();
@@ -413,7 +419,7 @@ impl PinIface {
     }
 
     async fn list(&self) -> Vec<u32> {
-        let mut pins = self.pins.lock().unwrap();
+        let mut pins = lock(&self.pins);
         pins.retain(|_, c| matches!(c.try_wait(), Ok(None)));
         pins.keys().copied().collect()
     }
