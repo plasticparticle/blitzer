@@ -16,7 +16,10 @@ command -v gtk4-broadwayd >/dev/null || { echo "gtk4-broadwayd not installed —
 
 ROOT="$(mktemp -d)"
 export HOME="$ROOT/home" XDG_RUNTIME_DIR="$ROOT/run"
-mkdir -p "$HOME" "$XDG_RUNTIME_DIR"
+# The gallery reads the history DB and the thumbnail cache; pin both so a
+# developer's real captures never show up in the test.
+export XDG_DATA_HOME="$HOME/.local/share" XDG_CACHE_HOME="$HOME/.cache"
+mkdir -p "$HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
 DISPLAY_NUM=${BLITZER_BROADWAY_DISPLAY:-7}
 
 PASS=0 FAIL=0
@@ -65,6 +68,74 @@ grep -qiE 'panicked|GLib-GObject-CRITICAL|Gtk-CRITICAL' "$ROOT/editor.log" \
 kill -TERM $ED 2>/dev/null
 for _ in $(seq 1 20); do kill -0 $ED 2>/dev/null || break; sleep 0.25; done
 kill -0 $ED 2>/dev/null && { kill -9 $ED 2>/dev/null; bad "exits on SIGTERM"; } || ok "exits on SIGTERM"
+
+# ---------------------------------------------------------------------------
+# The capture-history gallery gets the same construction guard: it is a second
+# window with its own CSS, its own icon names and a background load, none of
+# which the editor window above exercises.
+# ---------------------------------------------------------------------------
+
+# gallery_case LABEL [editor args...] — start the editor, assert it constructs,
+# survives, logs nothing alarming and exits on SIGTERM.
+gallery_case() {
+  local label="$1"; shift
+  local log="$ROOT/gallery-${label//[^a-zA-Z0-9]/_}.log"
+  BROADWAY_DISPLAY=":$DISPLAY_NUM" GDK_BACKEND=broadway GSK_RENDERER=cairo \
+    "$EDITOR" "$@" > "$log" 2>&1 &
+  local pid=$!
+  sleep 6
+  if kill -0 $pid 2>/dev/null; then
+    ok "$label: alive after construction"
+  else
+    wait $pid; bad "$label: alive after construction" "exited $? — $(head -20 "$log")"
+  fi
+  grep -qiE 'panicked|GLib-GObject-CRITICAL|Gtk-CRITICAL' "$log" \
+    && bad "$label: no critical warnings" "$(grep -iE 'panicked|CRITICAL' "$log" | head -5)" \
+    || ok "$label: no panics or GTK criticals"
+  # A typo in the tile CSS is silent at runtime; the parser is not.
+  grep -qiE 'parsing error|Theme parser' "$log" \
+    && bad "$label: CSS parses" "$(grep -iE 'parsing error|Theme parser' "$log" | head -5)" \
+    || ok "$label: no CSS parse errors"
+  kill -TERM $pid 2>/dev/null
+  for _ in $(seq 1 20); do kill -0 $pid 2>/dev/null || break; sleep 0.25; done
+  kill -0 $pid 2>/dev/null && { kill -9 $pid 2>/dev/null; bad "$label: exits on SIGTERM"; } || ok "$label: exits on SIGTERM"
+}
+
+echo "== gallery, empty history, no file argument (the status page)"
+gallery_case "no-arg gallery"
+
+# Seeding needs the schema, and the only honest source of it is blitzer-core:
+# any `blitzer history` call creates the database. Without that binary the rows
+# are skipped rather than testing against a hand-copied schema that can drift.
+echo "== gallery with captures in the history (--gallery)"
+if [[ -x "$BIN_DIR/blitzer" ]] && "$BIN_DIR/blitzer" history list >/dev/null 2>&1; then
+  python3 - "$XDG_DATA_HOME/blitzer/history.db" "$ROOT/shot.png" "$XDG_CACHE_HOME/blitzer/thumbs" <<'SEED'
+import os, shutil, sqlite3, sys, time
+db_path, shot, thumbs = sys.argv[1], sys.argv[2], sys.argv[3]
+os.makedirs(thumbs, exist_ok=True)
+thumb = os.path.join(thumbs, "1.png")
+shutil.copy(shot, thumb)          # a real PNG, so the tile decodes a texture
+now = int(time.time())
+here = os.path.dirname(shot)
+rows = [
+    # an image with a thumbnail, a video (icon + duration), a missing file
+    (1, shot, "image", now - 120, 96, 96, 0, "Terminal", "foot", thumb),
+    (2, os.path.join(here, "clip.mp4"), "video", now - 7200, 1920, 1080, 95000, "Recording", None, None),
+    (3, os.path.join(here, "deleted.png"), "image", now - 900000, 800, 600, 0, "Gone", None, None),
+]
+db = sqlite3.connect(db_path)
+db.executemany(
+    "INSERT OR REPLACE INTO captures(id,path,kind,created_at,width,height,duration_ms,title,app_class,thumb_path)"
+    " VALUES(?,?,?,?,?,?,?,?,?,?)", rows)
+db.execute("INSERT OR IGNORE INTO tags(capture_id, tag) VALUES(1, 'work')")
+db.commit()
+db.close()
+SEED
+  ok "seeded 3 history rows (image with thumbnail, video, missing file)"
+else
+  printf '  \033[33mskip\033[0m %s\n' "history seeding (no blitzer binary in $BIN_DIR) — gallery runs against an empty DB"
+fi
+gallery_case "--gallery" --gallery
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [[ $FAIL -eq 0 ]]

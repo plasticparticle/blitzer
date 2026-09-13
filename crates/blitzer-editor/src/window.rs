@@ -81,6 +81,16 @@ pub fn build(app: &adw::Application, state: EditorState, source_changed: bool) {
     menu_btn.set_primary(true);
     header.pack_end(&menu_btn);
 
+    // Capture history. The icon is not in every theme, so fall back to a label.
+    let gallery_btn = match icons.as_ref().map(|t| t.has_icon("view-grid-symbolic")).unwrap_or(false) {
+        true => gtk::Button::from_icon_name("view-grid-symbolic"),
+        false => gtk::Button::with_label("Captures"),
+    };
+    gallery_btn.set_tooltip_text(Some("Capture history"));
+    let gallery_app = app.clone();
+    gallery_btn.connect_clicked(move |_| crate::gallery::present(&gallery_app));
+    header.pack_end(&gallery_btn);
+
     let redo_btn = gtk::Button::from_icon_name("edit-redo-symbolic");
     redo_btn.set_tooltip_text(Some("Redo (Ctrl+Shift+Z)"));
     let undo_btn = gtk::Button::from_icon_name("edit-undo-symbolic");
@@ -554,7 +564,7 @@ fn apply_theme(state: &EditorState) {
     add_css(&css);
 }
 
-fn add_css(css: &str) {
+pub(crate) fn add_css(css: &str) {
     let provider = gtk::CssProvider::new();
     provider.load_from_string(css);
     if let Some(display) = gdk::Display::default() {
