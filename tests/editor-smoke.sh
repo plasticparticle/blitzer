@@ -20,17 +20,63 @@ export HOME="$ROOT/home" XDG_RUNTIME_DIR="$ROOT/run"
 # developer's real captures never show up in the test.
 export XDG_DATA_HOME="$HOME/.local/share" XDG_CACHE_HOME="$HOME/.cache"
 mkdir -p "$HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
-DISPLAY_NUM=${BLITZER_BROADWAY_DISPLAY:-7}
-
+# Broadway display :N listens on TCP 8080+N. A fixed number collides with a
+# parallel CI job, a second copy of this test, or a developer who already has
+# one running — and a collision must not look like a pass.
+#
+# Probing the port first is not sufficient and is actively misleading: two
+# runs can both find it free before either binds, and then "the port is now
+# occupied" means *somebody's* daemon is up, not ours. The daemon's own log is
+# the only authoritative answer, so start it and read what it says.
 PASS=0 FAIL=0
 ok()  { PASS=$((PASS+1)); printf '  \033[32mok\033[0m   %s\n' "$1"; }
 bad() { FAIL=$((FAIL+1)); printf '  \033[31mFAIL\033[0m %s\n     %s\n' "$1" "${2:-}"; }
 
-gtk4-broadwayd ":$DISPLAY_NUM" > "$ROOT/broadwayd.log" 2>&1 &
-BROADWAY=$!
-trap 'kill $BROADWAY 2>/dev/null; rm -rf "$ROOT"' EXIT
-sleep 2
-kill -0 $BROADWAY 2>/dev/null || { echo "broadwayd did not start: $(cat "$ROOT/broadwayd.log")" >&2; exit 0; }
+BROADWAY=""
+DISPLAY_NUM=""
+
+start_broadway() {
+    local candidates n i log
+    if [[ -n ${BLITZER_BROADWAY_DISPLAY:-} ]]; then
+        candidates="$BLITZER_BROADWAY_DISPLAY"
+    else
+        # Start somewhere random so concurrent runs rarely contend at all;
+        # the log check below makes it correct even when they do.
+        candidates="$(seq $((20 + RANDOM % 40)) 80) $(seq 20 59)"
+    fi
+    for n in $candidates; do
+        log="$ROOT/broadwayd-$n.log"
+        : > "$log"
+        gtk4-broadwayd ":$n" > "$log" 2>&1 &
+        local pid=$!
+        for i in $(seq 1 20); do
+            if grep -qiE 'address already in use|unable to listen' "$log"; then
+                break
+            fi
+            kill -0 $pid 2>/dev/null || break
+            # It stays quiet once it is up, so a live process with no error
+            # after a moment is a working daemon.
+            if ((i >= 4)); then
+                BROADWAY=$pid
+                DISPLAY_NUM=$n
+                cp "$log" "$ROOT/broadwayd.log"
+                return 0
+            fi
+            sleep 0.25
+        done
+        kill $pid 2>/dev/null
+        wait $pid 2>/dev/null
+    done
+    return 1
+}
+
+trap '[[ -n $BROADWAY ]] && kill $BROADWAY 2>/dev/null; rm -rf "$ROOT"' EXIT
+
+# gtk4-broadwayd exists (checked above), so failing to start it at all is a
+# real failure, not a reason to skip: a silent skip would hide every
+# regression this file guards against.
+start_broadway || { echo "could not start gtk4-broadwayd on any display 20-80" >&2; exit 1; }
+echo "broadway display :$DISPLAY_NUM (port $((8080 + DISPLAY_NUM)))"
 
 # A real PNG for the editor to open, generated the same way the golden tests do.
 python3 - "$ROOT/shot.png" <<'PY'
