@@ -9,7 +9,9 @@ use std::path::PathBuf;
 
 #[derive(ClapArgs, Debug)]
 pub struct Args {
-    /// smart | region | window | output | screen (default from config: smart)
+    /// smart | region | pick | window | output | screen  (default: smart).
+    /// `pick` restricts the overlay to window rectangles; `window` takes the
+    /// focused one without asking; `output` is this monitor, `screen` is all.
     pub mode: Option<String>,
     /// Extra positional args in --compat mode (ignored otherwise).
     #[arg(hide = true)]
