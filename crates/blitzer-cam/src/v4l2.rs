@@ -356,11 +356,7 @@ fn ycbcr_to_rgb(y: i32, u: i32, v: i32) -> (u8, u8, u8) {
     let d = u - 128;
     let e = v - 128;
     let clamp = |x: i32| x.clamp(0, 255 << 8) as u32;
-    (
-        (clamp(c + 409 * e + 128) >> 8) as u8,
-        (clamp(c - 100 * d - 208 * e + 128) >> 8) as u8,
-        (clamp(c + 516 * d + 128) >> 8) as u8,
-    )
+    ((clamp(c + 409 * e + 128) >> 8) as u8, (clamp(c - 100 * d - 208 * e + 128) >> 8) as u8, (clamp(c + 516 * d + 128) >> 8) as u8)
 }
 
 /// Converts a packed YUYV (`Y0 U Y1 V`) image into opaque RGBA.
@@ -436,16 +432,7 @@ impl Camera {
     /// streaming. Every failure here is an [`Unavailable`].
     pub fn open(path: &Path, buffer_count: u32) -> Result<Camera> {
         let fd = open_device(path)?;
-        let mut cam = Camera {
-            fd,
-            path: path.to_path_buf(),
-            card: String::new(),
-            width: 0,
-            height: 0,
-            stride: 0,
-            buffers: Vec::new(),
-            streaming: false,
-        };
+        let mut cam = Camera { fd, path: path.to_path_buf(), card: String::new(), width: 0, height: 0, stride: 0, buffers: Vec::new(), streaming: false };
         // From here on `cam`'s Drop closes the fd, so `?` is safe.
         cam.init(buffer_count)?;
         Ok(cam)
@@ -499,16 +486,8 @@ impl Camera {
     }
 
     fn yuyv_only_message(&self, formats: &[(u32, String)]) -> String {
-        let list = if formats.is_empty() {
-            "none reported".to_string()
-        } else {
-            formats.iter().map(|(fcc, desc)| format!("{} ({desc})", fourcc_name(*fcc))).collect::<Vec<_>>().join(", ")
-        };
-        format!(
-            "{} ({}) will not give us YUYV; blitzer-cam has no JPEG/H.264 decoder. Formats offered: {list}",
-            self.path.display(),
-            self.card
-        )
+        let list = if formats.is_empty() { "none reported".to_string() } else { formats.iter().map(|(fcc, desc)| format!("{} ({desc})", fourcc_name(*fcc))).collect::<Vec<_>>().join(", ") };
+        format!("{} ({}) will not give us YUYV; blitzer-cam has no JPEG/H.264 decoder. Formats offered: {list}", self.path.display(), self.card)
     }
 
     /// `VIDIOC_ENUM_FMT` over the capture queue. Used only for the error
@@ -544,8 +523,7 @@ impl Camera {
             quantization: 0,
             xfer_func: 0,
         };
-        do_ioctl(self.fd, VIDIOC_S_FMT, &mut f, "VIDIOC_S_FMT")
-            .map_err(|e| unavailable(format!("{}: S_FMT {width}x{height} YUYV failed: {e:#}", self.path.display())))?;
+        do_ioctl(self.fd, VIDIOC_S_FMT, &mut f, "VIDIOC_S_FMT").map_err(|e| unavailable(format!("{}: S_FMT {width}x{height} YUYV failed: {e:#}", self.path.display())))?;
         Ok(f.pix)
     }
 
@@ -554,8 +532,7 @@ impl Camera {
         r.count = count;
         r.type_ = V4L2_BUF_TYPE_VIDEO_CAPTURE;
         r.memory = V4L2_MEMORY_MMAP;
-        do_ioctl(self.fd, VIDIOC_REQBUFS, &mut r, "VIDIOC_REQBUFS")
-            .map_err(|e| unavailable(format!("{}: REQBUFS failed: {e:#}", self.path.display())))?;
+        do_ioctl(self.fd, VIDIOC_REQBUFS, &mut r, "VIDIOC_REQBUFS").map_err(|e| unavailable(format!("{}: REQBUFS failed: {e:#}", self.path.display())))?;
         if r.count < 2 {
             return Err(unavailable(format!("{}: driver granted only {} buffers", self.path.display(), r.count)));
         }
@@ -575,9 +552,7 @@ impl Camera {
                 break;
             }
             let len = b.length as usize;
-            let ptr = unsafe {
-                libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, self.fd, b.m_offset as libc::off_t)
-            };
+            let ptr = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, self.fd, b.m_offset as libc::off_t) };
             if ptr == libc::MAP_FAILED {
                 let err = std::io::Error::last_os_error();
                 return Err(unavailable(format!("{}: mmap buffer {index}: {err}", self.path.display())));
@@ -614,8 +589,7 @@ impl Camera {
 
     fn stream_on(&mut self) -> Result<()> {
         let mut t: i32 = V4L2_BUF_TYPE_VIDEO_CAPTURE as i32;
-        do_ioctl(self.fd, VIDIOC_STREAMON, &mut t, "VIDIOC_STREAMON")
-            .map_err(|e| unavailable(format!("{}: STREAMON failed: {e:#}", self.path.display())))?;
+        do_ioctl(self.fd, VIDIOC_STREAMON, &mut t, "VIDIOC_STREAMON").map_err(|e| unavailable(format!("{}: STREAMON failed: {e:#}", self.path.display())))?;
         self.streaming = true;
         Ok(())
     }

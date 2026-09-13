@@ -304,6 +304,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "blitzer-cam"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blitzer-core",
+ "clap",
+ "libc",
+ "smithay-client-toolkit",
+ "tiny-skia",
+ "wayland-client",
+]
+
+[[package]]
 name = "blitzer-core"
 version = "0.1.0"
 dependencies = [

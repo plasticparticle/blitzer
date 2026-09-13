@@ -3,6 +3,7 @@ resolver = "2"
 members = [
   "crates/blitzer-core",
   "crates/blitzer-annotate",
+  "crates/blitzer-cam",
   "crates/blitzer-cli",
   "crates/blitzer-daemon",
   "crates/blitzer-overlay",

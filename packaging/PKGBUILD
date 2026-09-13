@@ -27,6 +27,7 @@ optdepends=(
   'tesseract-data-deu: German OCR'
   'tesseract-data-eng: English OCR'
   'ydotool: experimental scrolling capture'
+  'ffmpeg: also the webcam-overlay fallback for cameras that are not YUYV'
   'satty: alternative external editor'
   'libnotify: notifications outside Omarchy'
 )
@@ -58,7 +59,7 @@ check() {
 
 package() {
   cd "$pkgname-$pkgver"
-  for bin in blitzer blitzer-daemon blitzer-overlay blitzer-editor blitzer-pin; do
+  for bin in blitzer blitzer-daemon blitzer-overlay blitzer-editor blitzer-pin blitzer-cam; do
     install -Dm755 "target/release/$bin" "$pkgdir/usr/bin/$bin"
   done
   install -Dm644 packaging/blitzer.desktop "$pkgdir/usr/share/applications/blitzer.desktop"

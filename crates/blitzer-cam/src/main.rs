@@ -28,8 +28,7 @@ use blitzer_core::theme::Palette;
 use clap::{Parser, ValueEnum};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
-    delegate_compositor, delegate_keyboard, delegate_layer, delegate_output, delegate_pointer,
-    delegate_registry, delegate_seat, delegate_shm,
+    delegate_compositor, delegate_keyboard, delegate_layer, delegate_output, delegate_pointer, delegate_registry, delegate_seat, delegate_shm,
     output::{OutputHandler, OutputState},
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
@@ -49,9 +48,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
-use tiny_skia::{
-    FillRule, FilterQuality, Paint, Path, PathBuilder, Pattern, Pixmap, PixmapMut, Rect, Shader, SpreadMode, Stroke, Transform,
-};
+use tiny_skia::{FillRule, FilterQuality, Paint, Path, PathBuilder, Pattern, Pixmap, PixmapMut, Rect, Shader, SpreadMode, Stroke, Transform};
 use wayland_client::{
     backend::WaylandError,
     globals::registry_queue_init,
@@ -409,14 +406,7 @@ impl Cam {
         // Stroke centred on a path inset by half the border width, so the
         // whole border lands inside the surface.
         let half = BORDER_WIDTH / 2.0;
-        let border = shape_path(
-            self.shape,
-            half,
-            half,
-            width as f32 - BORDER_WIDTH,
-            height as f32 - BORDER_WIDTH,
-            CORNER_RADIUS - half,
-        );
+        let border = shape_path(self.shape, half, half, width as f32 - BORDER_WIDTH, height as f32 - BORDER_WIDTH, CORNER_RADIUS - half);
         let accent = self.palette.accent;
         let backdrop = self.palette.background;
         let have_frame = self.have_frame;
@@ -653,9 +643,7 @@ fn open_camera(requested: Option<PathBuf>) -> Result<v4l2::Camera> {
         Some(p) => p,
         None => match v4l2::default_device() {
             Some(p) => p,
-            None => anyhow::bail!(v4l2::Unavailable(
-                "no /dev/video* device reports V4L2_CAP_VIDEO_CAPTURE (is a camera connected, and are you in the `video` group?)".into()
-            )),
+            None => anyhow::bail!(v4l2::Unavailable("no /dev/video* device reports V4L2_CAP_VIDEO_CAPTURE (is a camera connected, and are you in the `video` group?)".into())),
         },
     };
     v4l2::Camera::open(&path, V4L2_BUFFERS)
@@ -749,10 +737,7 @@ fn run(args: Args) -> Result<()> {
             (next_frame_due - now).as_millis().min(POLL_CAP_MS as u128) as i32
         };
 
-        let mut fds = [
-            libc::pollfd { fd: wayland_fd, events: libc::POLLIN, revents: 0 },
-            libc::pollfd { fd: camera_fd, events: libc::POLLIN, revents: 0 },
-        ];
+        let mut fds = [libc::pollfd { fd: wayland_fd, events: libc::POLLIN, revents: 0 }, libc::pollfd { fd: camera_fd, events: libc::POLLIN, revents: 0 }];
         let polled = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, wait_ms) };
         if polled < 0 {
             let err = std::io::Error::last_os_error();

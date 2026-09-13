@@ -79,7 +79,7 @@ Five binaries over two toolkit-free libraries:
 | `blitzer-overlay` | native selection overlay (layer-shell, frozen frame, window snapping) |
 | `blitzer-editor` | GTK4/libadwaita annotation editor |
 | `blitzer-pin` | pin-to-screen floating preview |
-| `blitzer-cam` | webcam picture-in-picture overlay |
+| `blitzer-cam` | webcam picture-in-picture overlay for recordings |
 
 `blitzer-core` (config, theme, Hyprland IPC, capture and record backends,
 history) and `blitzer-annotate` (layer model, deterministic tiny-skia

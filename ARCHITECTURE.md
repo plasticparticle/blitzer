@@ -186,7 +186,7 @@ so rather than pretending otherwise.
 | `blitzer-overlay`  | bin     | sctk    | Native selection overlay. Prints a `slurp`-compatible geometry string. |
 | `blitzer-editor`   | bin     | GTK4    | Annotation editor. Opens PNG or `.blitz`, saves `.blitz`, exports flattened PNG. |
 | `blitzer-pin`      | bin     | sctk    | Pin-to-screen floating preview (layer-shell overlay layer, click-through toggle, scroll to zoom). |
-| `blitzer-cam`      | bin     | sctk    | Webcam picture-in-picture surface from a PipeWire camera node. |
+| `blitzer-cam`      | bin     | sctk    | Webcam picture-in-picture surface. Captures v4l2 directly (raw ioctls, no crate) rather than going through PipeWire: the camera portal adds a permission prompt and a dependency for a feature whose whole job is to be one more surface in the recorded region. |
 
 Why libraries are toolkit-free: `blitzer-annotate` must produce
 byte-identical output in CI without a display. `tiny-skia` is a pure-Rust
@@ -484,7 +484,7 @@ encoding. The per-crate READMEs of `blitzer-overlay`, `blitzer-pin`,
 | `blitzer-overlay` — sctk layer-shell selection: frozen frame, window snapping, hover highlight, keyboard nudging, size label, multi-output | compiles; **runtime untested** (no compositor here) |
 | `blitzer-editor` — GTK4/libadwaita: 14 tools, undo/redo, crop, zoom, `.blitz` save, PNG export, clipboard, theme-derived styling | headless export and window construction verified (see §8); **interaction untested** (no display here) |
 | `blitzer-pin` — floating always-on-top preview, drag, zoom, copy, open | compiles; **runtime untested** |
-| `blitzer-cam` — webcam picture-in-picture as a layer-shell surface, v4l2 via ioctl | compiles; **runtime untested** (no camera here). YUYV only; `ffplay` fallback for anything else, as Omarchy does today |
+| `blitzer-cam` — webcam picture-in-picture as a layer-shell surface, v4l2 via raw ioctl | compiles, 24 unit tests (ioctl numbers and struct layouts re-derived from `videodev2.h`, YUYV conversion, device selection); **runtime untested** — no camera and no loadable `vivid` driver here. YUYV only; falls back to Omarchy's own `ffplay` window otherwise |
 | `ocr`, `redact`, `scroll` | behind Cargo features. OCR, PII detection and browser full-page capture are complete; generic scrolling capture is experimental and refuses to run unless enabled in the config |
 | Headless Hyprland CI | written, **not yet green** — see §8 |
 
@@ -504,7 +504,10 @@ Stated plainly rather than left to be discovered:
 - **`wf-recorder` cannot pause.** Reported as `unsupported` rather than
   silently ignored.
 - **Webcam is an overlay window, not an in-stream composite** — see R3. It
-  is recorded because it sits inside the captured region.
+  is recorded because it sits inside the captured region. It also decodes
+  **YUYV only**: MJPEG-only cameras (common on USB webcams) fall back to the
+  `ffplay` window Omarchy uses today, which works but is the thing R3 set
+  out to improve on. A JPEG decoder would close that gap.
 - **Generic scrolling capture** needs `ydotoold` and a running input group
   membership, and fails on fixed headers or animated content. It says so and
   names the missing prerequisite.
