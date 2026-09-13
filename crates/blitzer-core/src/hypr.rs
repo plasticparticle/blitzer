@@ -177,22 +177,27 @@ pub fn window_at(clients: &[Client], monitors: &[Monitor], x: i32, y: i32) -> Op
     hits.first().cloned().cloned()
 }
 
-/// RAII guard that sets `cursor:no_hardware_cursors` for the capture and restores it.
+/// RAII guard that forces hardware cursors (`cursor:no_hardware_cursors false`)
+/// for the duration of a capture so the cursor plane is not composited into
+/// the frame, then restores the previous value. Only used for
+/// `cursor = "exclude"`; the default relies on grim's default (no cursor).
 pub struct CursorGuard {
     previous: Option<i64>,
     active: bool,
 }
 
 impl CursorGuard {
-    /// Hides the hardware cursor plane so it is not baked into the capture,
-    /// mirroring what Omarchy's screenshot script does. Silently a no-op
-    /// outside Hyprland.
+    /// Keeps the cursor out of the frame. Silently a no-op outside Hyprland
+    /// or when hardware cursors are already on.
     pub fn hide() -> CursorGuard {
         if !available() {
             return CursorGuard { previous: None, active: false };
         }
         let previous = get_option_int("cursor:no_hardware_cursors").ok().flatten();
-        let ok = keyword("cursor:no_hardware_cursors", "true").is_ok();
+        if previous == Some(0) {
+            return CursorGuard { previous, active: false };
+        }
+        let ok = keyword("cursor:no_hardware_cursors", "false").is_ok();
         CursorGuard { previous, active: ok }
     }
     pub fn noop() -> CursorGuard {

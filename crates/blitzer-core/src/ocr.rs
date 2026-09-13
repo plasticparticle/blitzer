@@ -24,6 +24,11 @@ pub struct OcrResult {
     pub lang: String,
 }
 
+/// Language: explicit → `OMARCHY_OCR_LANGS` → config default.
+pub fn resolve_lang(explicit: Option<&str>, configured: &str) -> String {
+    explicit.map(str::to_string).or_else(|| std::env::var("OMARCHY_OCR_LANGS").ok().filter(|s| !s.is_empty())).unwrap_or_else(|| configured.to_string())
+}
+
 pub fn available(engine: &str) -> bool {
     tools::which(engine).is_some()
 }
@@ -32,7 +37,8 @@ pub fn available(engine: &str) -> bool {
 pub fn recognize(engine: &str, image: &Path, lang: &str) -> Result<OcrResult> {
     tools::require(engine, "pacman -S tesseract tesseract-data-deu tesseract-data-eng")?;
     let mut cmd = Command::new(engine);
-    cmd.arg(image).arg("stdout").args(["-l", lang, "--psm", "3", "tsv"]);
+    // Same engine flags as Omarchy's omarchy-capture-text-extraction.
+    cmd.arg(image).arg("stdout").args(["--oem", "1", "--psm", "6", "-l", lang, "--dpi", "300", "-c", "preserve_interword_spaces=1", "tsv"]);
     let out = tools::run_cmd(engine, &mut cmd, None)?;
     let tsv = String::from_utf8_lossy(&out.stdout);
     Ok(parse_tsv(&tsv, lang))

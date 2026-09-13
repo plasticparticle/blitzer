@@ -1,1 +1,64 @@
-fn main() {}
+//! blitzer-editor: GTK4/libadwaita annotation editor over `blitzer-annotate`.
+//!
+//! ```text
+//! blitzer-editor <FILE.png | FILE.blitz> [--export OUT.png] [--compat]
+//! ```
+
+mod canvas;
+mod state;
+mod window;
+
+use anyhow::{Context, Result};
+use clap::Parser;
+use gtk4 as gtk;
+use gtk::prelude::*;
+use libadwaita as adw;
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+const APP_ID: &str = "org.omarchy.Blitzer.Editor";
+
+#[derive(Parser, Debug)]
+#[command(name = "blitzer-editor", version, about = "Annotate a screenshot; layers are saved to a .blitz sidecar")]
+struct Args {
+    /// PNG to annotate, or a .blitz project.
+    file: PathBuf,
+    /// Render the flattened PNG to this path and exit without opening a window.
+    #[arg(long, value_name = "OUT.png")]
+    export: Option<PathBuf>,
+    /// Omarchy compatibility: Enter exports over the original (keeping
+    /// `<stem>.source.png`), copies and closes.
+    #[arg(long)]
+    compat: bool,
+}
+
+fn main() -> Result<()> {
+    let args = Args::parse();
+    let opened = state::open_document(&args.file)?;
+
+    if let Some(out) = &args.export {
+        blitzer_annotate::render_to_png(&opened.doc, &opened.blitz_path, out).with_context(|| format!("cannot export {}", out.display()))?;
+        println!("{}", out.display());
+        return Ok(());
+    }
+
+    let config = blitzer_core::config::Config::load_default().unwrap_or_default();
+    let palette = blitzer_core::theme::Palette::load();
+    let source_changed = opened.source_matches == Some(false);
+    let state = state::EditorState::new(opened, config, palette, args.compat)?;
+
+    let app = adw::Application::builder().application_id(APP_ID).flags(gtk::gio::ApplicationFlags::NON_UNIQUE).build();
+    let pending: Rc<RefCell<Option<state::EditorState>>> = Rc::new(RefCell::new(Some(state)));
+    app.connect_activate(move |app| {
+        if let Some(state) = pending.borrow_mut().take() {
+            window::build(app, state, source_changed);
+        }
+    });
+    // Arguments were parsed by clap; keep GTK from re-parsing them.
+    let code = app.run_with_args::<String>(&[]);
+    if code.value() != 0 {
+        std::process::exit(code.value());
+    }
+    Ok(())
+}

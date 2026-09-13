@@ -36,7 +36,7 @@ pub fn run(ctx: &Ctx, a: Args) -> Result<()> {
     use blitzer_core::capture::{self, CaptureMode, CaptureRequest};
     use blitzer_core::config::PostAction;
     use blitzer_core::ocr;
-    let lang = a.lang.clone().unwrap_or_else(|| ctx.cfg.ocr.lang.clone());
+    let lang = ocr::resolve_lang(a.lang.as_deref(), &ctx.cfg.ocr.lang);
     let engine = ctx.cfg.ocr.engine.clone();
     let target = a.target.clone().unwrap_or_else(|| "region".into());
     let path = PathBuf::from(&target);
@@ -68,7 +68,11 @@ pub fn run(ctx: &Ctx, a: Args) -> Result<()> {
     }
     let res = res?;
     let copied = if a.copy {
-        blitzer_core::clipboard::copy_text(&res.text).is_ok()
+        let ok = blitzer_core::clipboard::copy_text(&res.text).is_ok();
+        if ok && !ctx.quiet {
+            blitzer_core::notify::notify_glyph(blitzer_core::notify::GLYPH_TEXT, "Copied text from selection to clipboard", None, None);
+        }
+        ok
     } else {
         false
     };

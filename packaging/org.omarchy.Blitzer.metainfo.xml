@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.omarchy.Blitzer</id>
+  <name>blitzer</name>
+  <summary>Screenshot, annotation and screen recording for Omarchy/Hyprland</summary>
+  <summary xml:lang="de">Bildschirmfoto, Annotation und Bildschirmaufnahme für Omarchy/Hyprland</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="io.github.plasticparticle">
+    <name>Lars Weber</name>
+  </developer>
+  <description>
+    <p>blitzer is a Wayland-native screenshot and screen recording tool built as a first-class citizen of the Omarchy desktop (Arch + Hyprland). It composes grim, gpu-screen-recorder and Hyprland's IPC instead of replacing them, reads the active Omarchy theme, and keeps every capture editable through a non-destructive .blitz project format.</p>
+    <ul>
+      <li>Region, window, output and full-screen capture with window snapping and a frozen-frame overlay</li>
+      <li>Screen recording with mic/system audio, pause/resume, GIF and MP4 (h264/hevc/av1)</li>
+      <li>Non-destructive annotation editor: arrows, callouts, step numbers, text, highlighter, blur and pixelate redaction, crop, shadow and border</li>
+      <li>Capture history with thumbnails, tags and full-text search</li>
+      <li>OCR (grab text), redaction assist, full-page browser capture</li>
+      <li>Scriptable CLI and D-Bus service org.omarchy.Blitzer</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">blitzer.desktop</launchable>
+  <provides>
+    <binary>blitzer</binary>
+    <dbus type="session">org.omarchy.Blitzer</dbus>
+  </provides>
+  <url type="homepage">https://github.com/plasticparticle/blitzer</url>
+  <url type="bugtracker">https://github.com/plasticparticle/blitzer/issues</url>
+  <categories>
+    <category>Graphics</category>
+    <category>Utility</category>
+  </categories>
+  <keywords>
+    <keyword>screenshot</keyword>
+    <keyword>screen recording</keyword>
+    <keyword>capture</keyword>
+    <keyword>annotate</keyword>
+    <keyword>snip</keyword>
+    <keyword>screencast</keyword>
+    <keyword>wayland</keyword>
+    <keyword>hyprland</keyword>
+    <keyword>omarchy</keyword>
+    <keyword xml:lang="de">bildschirmfoto</keyword>
+    <keyword xml:lang="de">aufnahme</keyword>
+  </keywords>
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-09-13">
+      <description><p>Initial release: Tier 1 capture and recording, Tier 2 editor, OCR/redaction/scrolling behind feature flags.</p></description>
+    </release>
+  </releases>
+</component>

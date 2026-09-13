@@ -37,9 +37,27 @@ pub struct Args {
     pub no_cursor: bool,
     #[arg(long)]
     pub no_notify: bool,
-    /// Behave exactly like `omarchy-cmd-screenrecord [region|output] [audio]`.
+    /// Behave exactly like Omarchy's `omarchy-capture-screenrecording` (toggle semantics, its flags).
     #[arg(long)]
     pub compat: bool,
+    /// Omarchy flag: include desktop audio.
+    #[arg(long)]
+    pub with_desktop_audio: bool,
+    /// Omarchy flag: include microphone audio.
+    #[arg(long)]
+    pub with_microphone_audio: bool,
+    /// Omarchy flag: show the webcam overlay.
+    #[arg(long)]
+    pub with_webcam: bool,
+    /// Omarchy flag: webcam device, e.g. /dev/video0.
+    #[arg(long, value_name = "DEV")]
+    pub webcam_device: Option<String>,
+    /// Omarchy flag / gpu-screen-recorder `-s`: output resolution WxH.
+    #[arg(long, value_name = "WxH")]
+    pub resolution: Option<String>,
+    /// Omarchy flag: stop if recording, otherwise exit 1 without starting.
+    #[arg(long)]
+    pub stop_recording: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,7 +91,10 @@ fn parse_words(words: &[String]) -> Result<(Action, Option<RecordMode>, bool)> {
 
 pub fn run(ctx: &Ctx, a: Args) -> Result<()> {
     let (action, mode, audio_word) = parse_words(&a.words)?;
-    let action = if action == Action::Toggle && record::load_state().is_some() { Action::Stop } else if action == Action::Toggle { Action::Start } else { action };
+    if a.stop_recording && record::load_state().is_none() {
+        return Err(Error::NotRecording);
+    }
+    let action = if a.stop_recording { Action::Stop } else if action == Action::Toggle && record::load_state().is_some() { Action::Stop } else if action == Action::Toggle { Action::Start } else { action };
 
     match action {
         Action::Status => {
@@ -105,13 +126,32 @@ pub fn run(ctx: &Ctx, a: Args) -> Result<()> {
             Ok(())
         }
         Action::Start | Action::Toggle => {
+            let mut compat_args: Vec<String> = a.words.clone();
+            for (flag, name) in [(a.with_desktop_audio, "--with-desktop-audio"), (a.with_microphone_audio, "--with-microphone-audio"), (a.with_webcam, "--with-webcam")] {
+                if flag {
+                    compat_args.push(name.into());
+                }
+            }
+            if let Some(d) = &a.webcam_device {
+                compat_args.push(format!("--webcam-device={d}"));
+            }
+            if let Some(r) = &a.resolution {
+                compat_args.push(format!("--resolution={r}"));
+            }
+            let compat = blitzer_core::compat::screenrecord(&ctx.cfg, &compat_args)?;
             let mut req = if a.compat {
-                blitzer_core::compat::screenrecord(&ctx.cfg, &a.words)?
+                compat.request
             } else {
-                RecordRequest::from_config(&ctx.cfg, mode.unwrap_or_default())
+                let mut r = RecordRequest::from_config(&ctx.cfg, mode.unwrap_or_default());
+                if audio_word || a.with_desktop_audio || a.with_microphone_audio {
+                    r.audio = compat.request.audio;
+                }
+                r.webcam = compat.request.webcam;
+                r.resolution = compat.request.resolution;
+                r
             };
-            if audio_word && !a.compat {
-                req.audio = AudioMode::Both;
+            if let Some(d) = compat.webcam_device {
+                std::env::set_var("BLITZER_WEBCAM_DEVICE", d);
             }
             if let Some(m) = mode {
                 req.mode = m;

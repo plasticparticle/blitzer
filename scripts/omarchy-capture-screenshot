@@ -1,0 +1,11 @@
+#!/bin/bash
+# Drop-in shim for Omarchy's omarchy-capture-screenshot.
+#
+# Same arguments: [smart|region|windows|fullscreen] [slurp|copy|save] [--editor=<name>]
+# Same result: screenshot-YYYY-MM-DD_HH-MM-SS.png in $OMARCHY_SCREENSHOT_DIR,
+# copied to the clipboard, notification with an "edit" action.
+#
+# Installed by `blitzer-install --shim` into ~/.local/bin. Omarchy's own script
+# stays untouched under ~/.local/share/omarchy/bin (omarchy-update overwrites
+# that directory, which is why we never replace it).
+exec blitzer capture --compat "$@"

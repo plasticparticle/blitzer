@@ -1,0 +1,81 @@
+# Maintainer: Lars Weber <379617+plasticparticle@users.noreply.github.com>
+pkgname=blitzer
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Screenshot, annotation and screen recording tool for Omarchy/Hyprland (Wayland). Full-featured annotation editor."
+arch=('x86_64' 'aarch64')
+url="https://github.com/plasticparticle/blitzer"
+license=('MIT')
+depends=(
+  'grim'            # still capture
+  'wl-clipboard'    # wl-copy
+  'gtk4'            # editor
+  'libadwaita'      # editor
+  'libxkbcommon'    # overlay / pin keyboard
+  'wayland'
+  'sqlite'
+)
+makedepends=('cargo' 'rust' 'pkgconf')
+optdepends=(
+  'slurp: fallback selection overlay'
+  'hyprland: window snapping, window/output capture'
+  'hyprpicker: frozen frame for the slurp overlay (Omarchy default)'
+  'gpu-screen-recorder: hardware-accelerated recording (default backend)'
+  'wf-recorder: fallback recording backend'
+  'ffmpeg: GIF conversion and trimming'
+  'tesseract: OCR (grab text)'
+  'tesseract-data-deu: German OCR'
+  'tesseract-data-eng: English OCR'
+  'ydotool: experimental scrolling capture'
+  'satty: alternative external editor'
+  'libnotify: notifications outside Omarchy'
+)
+provides=('blitzer')
+conflicts=('blitzer-git')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+options=('!lto')
+
+prepare() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  # ocr/redact/scroll are runtime-optional: the binaries only need the tools when the verb is used.
+  cargo build --frozen --release --workspace --features "blitzer/ocr blitzer/redact blitzer/scroll"
+}
+
+check() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo test --frozen --release -p blitzer-core -p blitzer-annotate
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  for bin in blitzer blitzer-daemon blitzer-overlay blitzer-editor blitzer-pin; do
+    install -Dm755 "target/release/$bin" "$pkgdir/usr/bin/$bin"
+  done
+  install -Dm644 packaging/blitzer.desktop "$pkgdir/usr/share/applications/blitzer.desktop"
+  install -Dm644 packaging/org.omarchy.Blitzer.metainfo.xml "$pkgdir/usr/share/metainfo/org.omarchy.Blitzer.metainfo.xml"
+  install -Dm644 packaging/org.omarchy.Blitzer.service "$pkgdir/usr/share/dbus-1/services/org.omarchy.Blitzer.service"
+  install -Dm644 packaging/blitzer-daemon.service "$pkgdir/usr/lib/systemd/user/blitzer-daemon.service"
+  install -Dm644 packaging/blitzer.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/blitzer.svg"
+  install -Dm644 config/default.toml "$pkgdir/usr/share/blitzer/config.toml"
+  install -Dm755 scripts/blitzer-install "$pkgdir/usr/bin/blitzer-install"
+  install -Dm755 scripts/omarchy-capture-screenshot "$pkgdir/usr/share/blitzer/compat/omarchy-capture-screenshot"
+  install -Dm755 scripts/omarchy-capture-screenrecording "$pkgdir/usr/share/blitzer/compat/omarchy-capture-screenrecording"
+  install -Dm755 scripts/omarchy-capture-text-extraction "$pkgdir/usr/share/blitzer/compat/omarchy-capture-text-extraction"
+  install -Dm644 scripts/omarchy-menu-extension.sh "$pkgdir/usr/share/blitzer/omarchy-menu-extension.sh"
+  install -Dm644 scripts/bindings.conf "$pkgdir/usr/share/blitzer/bindings.conf"
+  install -Dm644 scripts/waybar-module.jsonc "$pkgdir/usr/share/blitzer/waybar-module.jsonc"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -Dm644 ARCHITECTURE.md "$pkgdir/usr/share/doc/$pkgname/ARCHITECTURE.md"
+  install -Dm644 docs/DBUS.md "$pkgdir/usr/share/doc/$pkgname/DBUS.md"
+}

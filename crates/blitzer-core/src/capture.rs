@@ -23,7 +23,10 @@ pub enum CaptureMode {
     #[default]
     Smart,
     Region,
+    /// The active window, no interaction.
     Window,
+    /// Interactive window pick (Omarchy's `windows` mode: slurp restricted to window rects).
+    Pick,
     /// The focused monitor.
     Output,
     /// All monitors.
@@ -36,9 +39,11 @@ impl std::str::FromStr for CaptureMode {
         Ok(match s {
             "smart" | "" => CaptureMode::Smart,
             "region" | "area" => CaptureMode::Region,
-            "window" | "win" => CaptureMode::Window,
-            "output" | "display" | "monitor" => CaptureMode::Output,
-            "screen" | "full" | "fullscreen" | "all" => CaptureMode::Screen,
+            "window" | "win" | "active" => CaptureMode::Window,
+            "pick" | "windows" => CaptureMode::Pick,
+            // Omarchy's `fullscreen` means the focused monitor.
+            "output" | "display" | "monitor" | "fullscreen" => CaptureMode::Output,
+            "screen" | "full" | "all" => CaptureMode::Screen,
             other => return Err(Error::Usage(format!("unknown capture mode `{other}`"))),
         })
     }
@@ -135,7 +140,7 @@ pub fn plan(cfg: &Config, req: CaptureRequest) -> Result<CapturePlan> {
         Selector::Fixed
     } else {
         match req.mode {
-            CaptureMode::Smart | CaptureMode::Region => match req.overlay {
+            CaptureMode::Smart | CaptureMode::Region | CaptureMode::Pick => match req.overlay {
                 OverlayKind::Native => Selector::Native,
                 OverlayKind::Slurp => Selector::Slurp,
                 OverlayKind::Auto => {
@@ -153,7 +158,7 @@ pub fn plan(cfg: &Config, req: CaptureRequest) -> Result<CapturePlan> {
         None if persistent => paths::screenshot_path(&paths::screenshot_dir(cfg.paths.screenshots.as_deref())),
         None => paths::runtime_dir().join(format!("capture-{}.png", std::process::id())),
     };
-    let hide_cursor = matches!(req.cursor, CursorMode::Auto | CursorMode::Exclude);
+    let hide_cursor = req.cursor == CursorMode::Exclude;
     let mut grim_args: Vec<String> = cfg.capture.grim_args.clone();
     if req.cursor == CursorMode::Include {
         grim_args.push("-c".into());
@@ -172,12 +177,19 @@ pub fn plan(cfg: &Config, req: CaptureRequest) -> Result<CapturePlan> {
         steps.push(format!("wait {} ms", req.delay_ms));
     }
     if hide_cursor && hypr::available() {
-        steps.push("hyprctl keyword cursor:no_hardware_cursors true (restored afterwards)".into());
+        steps.push("hyprctl keyword cursor:no_hardware_cursors false (restored afterwards)".into());
+    }
+    if selector == Selector::Slurp && req.freeze && tools::which("hyprpicker").is_some() {
+        steps.push("hyprpicker -r -z (frozen frame, killed after grim)".into());
     }
     steps.push(match selector {
         Selector::Fixed => format!("use geometry {}", req.geometry.unwrap()),
         Selector::Native => format!("blitzer-overlay{} with window rects from hyprctl", if req.freeze { " --freeze <grim frame>" } else { "" }),
-        Selector::Slurp => "slurp -r < hyprctl window rects".into(),
+        Selector::Slurp => match req.mode {
+            CaptureMode::Region => "slurp".into(),
+            CaptureMode::Pick => "slurp -r < hyprctl monitor+window rects".into(),
+            _ => "slurp < hyprctl monitor+window rects (click snaps to the containing rect)".into(),
+        },
         Selector::ActiveWindow => "hyprctl activewindow → rect".into(),
         Selector::FocusedOutput => "hyprctl monitors → focused monitor rect".into(),
         Selector::AllOutputs => "grim (all outputs)".into(),
@@ -277,16 +289,68 @@ pub fn select(plan: &CapturePlan, palette: &Palette, monitors: &[hypr::Monitor],
     }
 }
 
-fn rects_stdin(plan: &CapturePlan, clients: &[hypr::Client], monitors: &[hypr::Monitor]) -> String {
-    if !plan.request.snap_windows {
-        return String::new();
+/// Snap rectangles: windows (smallest first) then monitors, like Omarchy's
+/// `get_rectangles` (which lists monitors first; slurp does not care, but our
+/// click-snapping picks the first hit so windows must come first).
+pub fn snap_rects(plan: &CapturePlan, clients: &[hypr::Client], monitors: &[hypr::Monitor]) -> Vec<Rect> {
+    if !plan.request.snap_windows || plan.request.mode == CaptureMode::Region {
+        return vec![];
     }
-    hypr::snap_rects(clients, monitors).iter().map(|r| format!("{}\n", r.to_slurp())).collect()
+    let mut v = hypr::snap_rects(clients, monitors);
+    v.reverse(); // smallest first
+    v.extend(monitors.iter().map(hypr::Monitor::rect));
+    v
+}
+
+fn rects_stdin(plan: &CapturePlan, clients: &[hypr::Client], monitors: &[hypr::Monitor]) -> String {
+    snap_rects(plan, clients, monitors).iter().map(|r| format!("{}\n", r.to_slurp())).collect()
+}
+
+/// Omarchy's rule: a selection smaller than 20 px² is a click; snap it to the
+/// first rectangle containing the click point.
+pub fn snap_click(sel: Rect, rects: &[Rect]) -> Rect {
+    if sel.area() >= 20 {
+        return sel;
+    }
+    rects.iter().find(|r| r.contains(sel.x, sel.y)).copied().unwrap_or(sel)
+}
+
+/// Keeps `hyprpicker -r -z` alive so slurp shows a frozen frame and grim
+/// captures the frozen overlay (Omarchy's trick).
+pub struct Freeze(Option<std::process::Child>);
+
+impl Freeze {
+    pub fn start() -> Freeze {
+        if tools::which("hyprpicker").is_none() {
+            return Freeze(None);
+        }
+        let child = Command::new("hyprpicker").args(["-r", "-z"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok();
+        if child.is_some() {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        Freeze(child)
+    }
+    pub fn none() -> Freeze {
+        Freeze(None)
+    }
+    pub fn active(&self) -> bool {
+        self.0.is_some()
+    }
+}
+
+impl Drop for Freeze {
+    fn drop(&mut self) {
+        if let Some(c) = &mut self.0 {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
 }
 
 fn select_slurp(plan: &CapturePlan, palette: &Palette, clients: &[hypr::Client], monitors: &[hypr::Monitor]) -> Result<Rect> {
     tools::require("slurp", "pacman -S slurp")?;
-    let rects = rects_stdin(plan, clients, monitors);
+    let rects = snap_rects(plan, clients, monitors);
+    let stdin: String = rects.iter().map(|r| format!("{}\n", r.to_slurp())).collect();
     let hexa = |c: crate::theme::Color| c.to_hex().trim_start_matches('#').to_string();
     let mut cmd = Command::new("slurp");
     cmd.args(["-d", "-w", "2", "-f", "%x,%y %wx%h"])
@@ -294,16 +358,17 @@ fn select_slurp(plan: &CapturePlan, palette: &Palette, clients: &[hypr::Client],
         .args(["-c", &hexa(palette.accent)])
         .args(["-s", &hexa(palette.accent.with_alpha(40))])
         .args(["-B", &hexa(palette.background.with_alpha(60))]);
-    if !rects.is_empty() {
+    if plan.request.mode == CaptureMode::Pick && !rects.is_empty() {
         cmd.arg("-r");
     }
-    let out = match tools::run_cmd("slurp", &mut cmd, Some(rects.as_bytes())) {
+    let out = match tools::run_cmd("slurp", &mut cmd, Some(stdin.as_bytes())) {
         Ok(o) => o,
         Err(Error::ToolFailed { status: 1, .. }) => return Err(Error::Cancelled),
         Err(e) => return Err(e),
     };
     let s = String::from_utf8_lossy(&out.stdout);
-    s.trim().parse::<Rect>().map_err(|e| Error::Other(anyhow::anyhow!("{e}")))
+    let sel = s.trim().parse::<Rect>().map_err(|e| Error::Other(anyhow::anyhow!("{e}")))?;
+    Ok(snap_click(sel, &rects))
 }
 
 fn select_native(plan: &CapturePlan, palette: &Palette, clients: &[hypr::Client], monitors: &[hypr::Monitor], frozen: Option<&FrozenFrame>) -> Result<Rect> {
@@ -383,6 +448,12 @@ pub fn execute(cfg: &Config, plan: &CapturePlan) -> Result<CaptureResult> {
         None
     };
 
+    // Slurp path: Omarchy-style frozen frame via hyprpicker, kept alive until grim is done.
+    let _freeze = if plan.selector == Selector::Slurp && plan.request.freeze { Freeze::start() } else { Freeze::none() };
+    if _freeze.active() {
+        result.warnings.clear();
+    }
+
     let geometry = if plan.selector == Selector::AllOutputs && monitors.is_empty() {
         // grim without -g grabs everything.
         Rect::default()
@@ -405,6 +476,7 @@ pub fn execute(cfg: &Config, plan: &CapturePlan) -> Result<CaptureResult> {
         None => grab(geometry, &plan.grim_args, &plan.path)?,
     };
     drop(frozen);
+    drop(_freeze);
     drop(_cursor);
 
     result.geometry = geometry;
@@ -505,7 +577,7 @@ mod tests {
         assert_eq!(p.selector, Selector::Slurp);
         assert!(p.persistent);
         assert!(p.path.file_name().unwrap().to_string_lossy().starts_with("screenshot-"));
-        assert!(p.hide_cursor);
+        assert!(!p.hide_cursor, "default relies on grim's no-cursor default");
         let mut req = CaptureRequest::from_config(&cfg, CaptureMode::Region);
         req.geometry = Some(Rect::new(1, 2, 3, 4));
         req.actions = vec![PostAction::Copy];
@@ -534,8 +606,17 @@ mod tests {
         assert_eq!(img.get_pixel(0, 0)[0], 40, "crop starts at x=4 in frame pixels");
     }
     #[test]
+    fn click_snaps_to_first_containing_rect() {
+        let rects = [Rect::new(100, 100, 50, 50), Rect::new(0, 0, 1000, 1000)];
+        assert_eq!(snap_click(Rect::new(120, 120, 2, 2), &rects), rects[0]);
+        assert_eq!(snap_click(Rect::new(500, 500, 1, 1), &rects), rects[1]);
+        assert_eq!(snap_click(Rect::new(120, 120, 30, 30), &rects), Rect::new(120, 120, 30, 30));
+    }
+    #[test]
     fn mode_parsing() {
         assert_eq!("display".parse::<CaptureMode>().unwrap(), CaptureMode::Output);
+        assert_eq!("fullscreen".parse::<CaptureMode>().unwrap(), CaptureMode::Output, "Omarchy semantics");
+        assert_eq!("windows".parse::<CaptureMode>().unwrap(), CaptureMode::Pick);
         assert!("nope".parse::<CaptureMode>().is_err());
     }
 }

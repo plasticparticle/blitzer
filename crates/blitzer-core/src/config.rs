@@ -122,7 +122,9 @@ pub enum AudioMode {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Codec {
+    /// Let gpu-screen-recorder pick (what Omarchy does); wf-recorder → h264.
     #[default]
+    Auto,
     H264,
     Hevc,
     Av1,
@@ -130,6 +132,7 @@ pub enum Codec {
 impl Codec {
     pub fn gsr_name(self) -> &'static str {
         match self {
+            Codec::Auto => "auto",
             Codec::H264 => "h264",
             Codec::Hevc => "hevc",
             Codec::Av1 => "av1",
@@ -137,7 +140,7 @@ impl Codec {
     }
     pub fn wf_name(self) -> &'static str {
         match self {
-            Codec::H264 => "h264_vaapi",
+            Codec::Auto | Codec::H264 => "h264_vaapi",
             Codec::Hevc => "hevc_vaapi",
             Codec::Av1 => "av1_vaapi",
         }
@@ -158,6 +161,9 @@ pub struct Record {
     pub gif: bool,
     pub gif_fps: u32,
     pub gif_max_width: u32,
+    /// Post-process like Omarchy: trim the first 100 ms and normalise audio
+    /// loudness (-14 LUFS) with ffmpeg after stopping.
+    pub postprocess: bool,
     /// Show the webcam PiP while recording.
     pub webcam: bool,
     pub webcam_corner: String,
@@ -171,13 +177,14 @@ impl Default for Record {
         Record {
             backend: RecordBackend::Auto,
             audio: AudioMode::None,
-            codec: Codec::H264,
+            codec: Codec::Auto,
             fps: 60,
             waybar_signal: 8,
             notify: true,
             gif: false,
             gif_fps: 15,
             gif_max_width: 1280,
+            postprocess: true,
             webcam: false,
             webcam_corner: "br".into(),
             webcam_size: "m".into(),

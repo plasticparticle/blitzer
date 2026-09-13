@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.omarchy.Blitzer
+Exec=/usr/bin/blitzer-daemon
+SystemdService=blitzer-daemon.service

@@ -77,6 +77,8 @@ pub fn resolve_backend(pref: RecordBackend) -> Result<Backend> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RecordRequest {
     pub mode: RecordMode,
+    /// gpu-screen-recorder `-s WxH` output resolution (Omarchy caps > 4K monitors to 3840x2160).
+    pub resolution: Option<String>,
     pub audio: AudioMode,
     pub codec: Codec,
     pub fps: u32,
@@ -94,6 +96,7 @@ impl RecordRequest {
         let r = &cfg.record;
         RecordRequest {
             mode,
+            resolution: None,
             audio: r.audio,
             codec: r.codec,
             fps: r.fps,
@@ -238,17 +241,22 @@ pub fn build_argv(cfg: &Config, req: &RecordRequest, backend: Backend, path: &Pa
     let mut v: Vec<String> = vec![backend.binary().into()];
     match backend {
         Backend::Gsr => {
+            // Same argument style as Omarchy's omarchy-capture-screenrecording:
+            // `-w WxH+X+Y` for a region (logical coordinates, gsr scales), `-w NAME` for a monitor.
             match (geometry, monitor) {
-                (Some(g), _) => {
-                    v.extend(["-w".into(), "region".into(), "-region".into(), format!("{}x{}+{}+{}", g.w, g.h, g.x, g.y)]);
-                }
+                (Some(g), _) => v.extend(["-w".into(), format!("{}x{}+{}+{}", g.w, g.h, g.x, g.y)]),
                 (None, Some(m)) => v.extend(["-w".into(), m.into()]),
                 (None, None) => v.extend(["-w".into(), "<geometry>".into()]),
             }
-            v.extend(["-f".into(), req.fps.to_string(), "-k".into(), req.codec.gsr_name().into(), "-q".into(), "very_high".into()]);
-            v.extend(["-cursor".into(), if req.cursor { "yes".into() } else { "no".into() }]);
+            if let Some(r) = &req.resolution {
+                v.extend(["-s".into(), r.clone()]);
+            }
+            v.extend(["-k".into(), req.codec.gsr_name().into(), "-f".into(), req.fps.to_string(), "-fm".into(), "cfr".into(), "-fallback-cpu-encoding".into(), "yes".into()]);
+            if !req.cursor {
+                v.extend(["-cursor".into(), "no".into()]);
+            }
             if let Some(a) = audio_arg_gsr(req.audio) {
-                v.extend(["-a".into(), a]);
+                v.extend(["-a".into(), a, "-ac".into(), "aac".into()]);
             }
             v.extend(cfg.record.gsr_args.iter().cloned());
             v.extend(["-o".into(), path.to_string_lossy().into_owned()]);
@@ -349,19 +357,37 @@ pub fn start(cfg: &Config, plan: &RecordPlan) -> Result<RecordingState> {
             (Some(w.rect()), None)
         }
         (None, RecordMode::Region) => {
-            let mut creq = crate::capture::CaptureRequest::from_config(cfg, crate::capture::CaptureMode::Region);
+            // Smart picker like Omarchy: rects for snapping, a click picks a window/monitor.
+            let mut creq = crate::capture::CaptureRequest::from_config(cfg, crate::capture::CaptureMode::Smart);
             creq.freeze = false;
             let cplan = crate::capture::plan(cfg, creq)?;
-            (Some(crate::capture::select(&cplan, &palette, &monitors, &clients, None)?), None)
+            let _freeze = if cfg.capture.freeze { crate::capture::Freeze::start() } else { crate::capture::Freeze::none() };
+            let sel = crate::capture::select(&cplan, &palette, &monitors, &clients, None)?;
+            drop(_freeze);
+            // A selection that exactly matches a monitor is recorded as that monitor (native res, no scaling).
+            match monitors.iter().find(|m| m.rect() == sel) {
+                Some(m) => (None, Some(m.name.clone())),
+                None => (Some(sel), None),
+            }
         }
     };
-    let _ = clients;
+    let mut req = plan.request.clone();
+    if req.resolution.is_none() && plan.backend == Backend::Gsr {
+        if let Some(name) = &monitor {
+            // Omarchy caps monitors larger than 4K to 3840x2160 (encoder limits).
+            if let Some(m) = monitors.iter().find(|m| &m.name == name) {
+                if m.width > 3840 || m.height > 2160 {
+                    req.resolution = Some("3840x2160".into());
+                }
+            }
+        }
+    }
 
     if let Some(parent) = plan.path.parent() {
         paths::ensure_dir(parent)?;
     }
     paths::ensure_dir(&paths::runtime_dir())?;
-    let argv = build_argv(cfg, &plan.request, plan.backend, &plan.path, geometry, monitor.as_deref());
+    let argv = build_argv(cfg, &req, plan.backend, &plan.path, geometry, monitor.as_deref());
     let log = std::fs::File::create(paths::runtime_dir().join("recorder.log")).map_err(|e| Error::io(paths::runtime_dir(), e))?;
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(log);
@@ -370,16 +396,23 @@ pub fn start(cfg: &Config, plan: &RecordPlan) -> Result<RecordingState> {
     cmd.process_group(0);
     let child = cmd.spawn().map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { Error::ToolMissing { tool: argv[0].clone(), hint: None } } else { Error::Other(anyhow::anyhow!("spawn recorder: {e}")) })?;
     let pid = child.id();
-    // Give it a moment to fail fast (bad args, no permission) so the user sees it.
-    std::thread::sleep(Duration::from_millis(300));
+    // Like Omarchy: wait until the recorder created the file (or died).
+    let t0 = Instant::now();
+    while pid_alive(pid) && !plan.path.exists() && t0.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
     if !pid_alive(pid) {
         let stderr = std::fs::read_to_string(paths::runtime_dir().join("recorder.log")).unwrap_or_default();
         return Err(Error::ToolFailed { tool: argv[0].clone(), status: -1, stderr: stderr.trim().to_string() });
     }
 
     let webcam_pid = if plan.request.webcam {
-        Command::new(tools::which("blitzer-cam").unwrap_or_else(|| "blitzer-cam".into()))
-            .args(["--corner", &cfg.record.webcam_corner, "--size", &cfg.record.webcam_size])
+        let mut c = Command::new(tools::which("blitzer-cam").unwrap_or_else(|| "blitzer-cam".into()));
+        c.args(["--corner", &cfg.record.webcam_corner, "--size", &cfg.record.webcam_size]);
+        if let Ok(dev) = std::env::var("BLITZER_WEBCAM_DEVICE") {
+            c.args(["--device", &dev]);
+        }
+        c
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
             .spawn().ok().map(|c| c.id())
     } else {
@@ -433,6 +466,12 @@ pub fn stop(cfg: &Config) -> Result<RecordingState> {
     clear_state();
     signal_waybar(st.waybar_signal);
 
+    if cfg.record.postprocess && st.path.exists() {
+        if let Err(e) = postprocess(&st.path) {
+            log::warn!("postprocess skipped: {e}");
+        }
+    }
+
     if st.gif {
         match to_gif(&st.path, &st.final_path, cfg.record.gif_fps, cfg.record.gif_max_width) {
             Ok(()) => {
@@ -481,6 +520,37 @@ pub fn resume() -> Result<RecordingState> {
     Ok(st)
 }
 
+/// Omarchy's `finalize_recording`: drop the first 100 ms (encoder warm-up)
+/// and, when there is audio, mute the PipeWire open-pop and normalise to
+/// -14 LUFS. Stream-copies video unless the first GOP has discardable packets.
+pub fn postprocess(path: &Path) -> Result<()> {
+    tools::require("ffmpeg", "pacman -S ffmpeg")?;
+    let probe = |args: &[&str]| -> String {
+        Command::new("ffprobe").args(args).arg(path).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
+    };
+    let discardable = probe(&["-v", "error", "-select_streams", "v:0", "-read_intervals", "%+0.2", "-show_entries", "packet=flags", "-of", "csv=p=0"]).contains('D');
+    let has_audio = probe(&["-v", "error", "-select_streams", "a", "-show_entries", "stream=codec_type", "-of", "csv=p=0"]).contains("audio");
+    let processed = path.with_extension("processed.mp4");
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-y", "-loglevel", "error", "-ss", "0.1", "-i"]).arg(path);
+    if discardable {
+        cmd.args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "20"]);
+    } else {
+        cmd.args(["-c:v", "copy"]);
+    }
+    if has_audio {
+        cmd.args(["-af", "volume=enable='lt(t,0.4)':volume=0,afade=t=in:st=0.4:d=0.05,loudnorm=I=-14:TP=-1.5:LRA=11"]);
+    }
+    cmd.arg(&processed);
+    match tools::run_cmd("ffmpeg", &mut cmd, None) {
+        Ok(_) => std::fs::rename(&processed, path).map_err(|e| Error::io(path, e)),
+        Err(e) => {
+            let _ = std::fs::remove_file(&processed);
+            Err(e)
+        }
+    }
+}
+
 /// MP4 → GIF with a two-pass palette for decent quality.
 pub fn to_gif(input: &Path, output: &Path, fps: u32, max_width: u32) -> Result<()> {
     tools::require("ffmpeg", "pacman -S ffmpeg")?;
@@ -500,8 +570,8 @@ mod tests {
         req.audio = AudioMode::Both;
         let v = build_argv(&cfg, &req, Backend::Gsr, Path::new("/tmp/x.mp4"), Some(Rect::new(10, 20, 300, 200)), None);
         let s = v.join(" ");
-        assert!(s.starts_with("gpu-screen-recorder -w region -region 300x200+10+20"), "{s}");
-        assert!(s.contains("-a default_output|default_input"), "{s}");
+        assert!(s.starts_with("gpu-screen-recorder -w 300x200+10+20 -k auto -f 60 -fm cfr -fallback-cpu-encoding yes"), "{s}");
+        assert!(s.contains("-a default_output|default_input -ac aac"), "{s}");
         assert!(s.ends_with("-o /tmp/x.mp4"));
         let v = build_argv(&cfg, &req, Backend::Gsr, Path::new("/tmp/x.mp4"), None, Some("DP-1"));
         assert_eq!(&v[1..3], &["-w", "DP-1"]);

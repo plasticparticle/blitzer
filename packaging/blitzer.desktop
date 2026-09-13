@@ -1,0 +1,46 @@
+[Desktop Entry]
+Type=Application
+Name=blitzer
+GenericName=Screenshot and Screen Recording
+GenericName[de]=Bildschirmfoto und Bildschirmaufnahme
+Comment=Screenshot, annotation and screen recording for Omarchy/Hyprland
+Comment[de]=Bildschirmfoto, Annotation und Bildschirmaufnahme für Omarchy/Hyprland
+Exec=blitzer capture smart --edit
+TryExec=blitzer
+Icon=blitzer
+Terminal=false
+Categories=Graphics;Utility;
+Keywords=screenshot;screen recording;capture;annotate;snip;screencast;bildschirmfoto;aufnahme;
+MimeType=image/png;application/x-blitzer-project;
+StartupNotify=false
+Actions=Region;Window;Output;Record;Editor;History;
+
+[Desktop Action Region]
+Name=Capture region
+Name[de]=Bereich aufnehmen
+Exec=blitzer capture region
+
+[Desktop Action Window]
+Name=Capture window
+Name[de]=Fenster aufnehmen
+Exec=blitzer capture window
+
+[Desktop Action Output]
+Name=Capture output
+Name[de]=Bildschirm aufnehmen
+Exec=blitzer capture output
+
+[Desktop Action Record]
+Name=Start/stop recording
+Name[de]=Aufnahme starten/stoppen
+Exec=blitzer record toggle
+
+[Desktop Action Editor]
+Name=Edit last capture
+Name[de]=Letzte Aufnahme bearbeiten
+Exec=blitzer edit
+
+[Desktop Action History]
+Name=History
+Name[de]=Verlauf
+Exec=blitzer history

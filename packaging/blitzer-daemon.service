@@ -1,0 +1,15 @@
+[Unit]
+Description=blitzer D-Bus service (org.omarchy.Blitzer)
+Documentation=https://github.com/plasticparticle/blitzer
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=org.omarchy.Blitzer
+ExecStart=/usr/bin/blitzer-daemon
+Restart=on-failure
+Slice=app.slice
+
+[Install]
+WantedBy=graphical-session.target

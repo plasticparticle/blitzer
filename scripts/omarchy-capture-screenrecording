@@ -1,0 +1,7 @@
+#!/bin/bash
+# Drop-in shim for Omarchy's omarchy-capture-screenrecording.
+#
+# Same flags: [--with-desktop-audio] [--with-microphone-audio] [--with-webcam]
+# [--webcam-device=<dev>] [--resolution=<WxH>] [--stop-recording]
+# First call starts, second call stops. Sends Waybar signal RTMIN+8 like Omarchy.
+exec blitzer record --compat "$@"

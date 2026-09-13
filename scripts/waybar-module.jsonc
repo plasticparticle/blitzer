@@ -1,0 +1,15 @@
+// blitzer — Waybar recording indicator.
+// Omarchy already ships `custom/screenrecording-indicator` listening on signal 8;
+// blitzer sends that same signal, so the stock module keeps working unchanged.
+// This variant shows the elapsed time and offers click-to-stop.
+{
+  "custom/screenrecording-indicator": {
+    "exec": "blitzer record status --json | jq -c '.waybar'",
+    "return-type": "json",
+    "interval": "once",
+    "signal": 8,
+    "on-click": "blitzer record stop",
+    "on-click-right": "blitzer record pause",
+    "tooltip": true
+  }
+}

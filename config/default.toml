@@ -7,7 +7,7 @@
 # recordings  = "~/Videos"       # default: $OMARCHY_SCREENRECORD_DIR, then XDG_VIDEOS_DIR
 
 [capture]
-cursor = "auto"          # auto | include | exclude  (auto = Omarchy behaviour: hidden)
+cursor = "auto"          # auto (grim default, no cursor) | include (grim -c) | exclude (force hardware cursor during capture)
 overlay = "auto"         # auto | native | slurp
 freeze = true            # native overlay shows a frozen frame and crops from it
 snap_windows = true      # snap selection to hyprctl window rectangles
@@ -20,13 +20,14 @@ grim_args = []
 [record]
 backend = "auto"         # auto | gsr (gpu-screen-recorder) | wf (wf-recorder)
 audio = "none"           # none | mic | system | both
-codec = "h264"           # h264 | hevc | av1
+codec = "auto"           # auto | h264 | hevc | av1 (auto = gpu-screen-recorder decides)
 fps = 60
 waybar_signal = 8        # Omarchy's custom/screenrecording-indicator listens on RTMIN+8
 notify = true
 gif = false
 gif_fps = 15
 gif_max_width = 1280
+postprocess = true       # Omarchy-style: trim first 100 ms, loudnorm audio (needs ffmpeg)
 webcam = false
 webcam_corner = "br"     # tl | tr | bl | br
 webcam_size = "m"        # s | m | l
