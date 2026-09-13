@@ -3,11 +3,28 @@ name = "blitzer"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Screenshot, annotation and screen recording tool for Omarchy/Hyprland (Wayland)"
 
 [[bin]]
 name = "blitzer"
 path = "src/main.rs"
 
+[features]
+default = []
+ocr = ["blitzer-core/ocr"]
+redact = ["blitzer-core/redact", "ocr"]
+scroll = ["blitzer-core/scroll"]
+
 [dependencies]
 anyhow.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+log.workspace = true
+env_logger.workspace = true
+libc.workspace = true
+zbus.workspace = true
 blitzer-core = { path = "../blitzer-core" }
+blitzer-annotate = { path = "../blitzer-annotate" }
+toml.workspace = true

@@ -3,11 +3,15 @@ name = "blitzer-pin"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Pin-to-screen floating image preview (wlr-layer-shell) for blitzer"
 
 [[bin]]
 name = "blitzer-pin"
 path = "src/main.rs"
 
 [dependencies]
-anyhow.workspace = true
+anyhow = "1"
 blitzer-core = { path = "../blitzer-core" }
+tiny-skia = "0.11"
+smithay-client-toolkit = "0.19"
+wayland-client = "0.31"

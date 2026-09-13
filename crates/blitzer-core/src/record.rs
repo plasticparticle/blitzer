@@ -190,8 +190,19 @@ fn audio_arg_gsr(a: AudioMode) -> Option<String> {
 }
 
 pub fn plan(cfg: &Config, req: RecordRequest) -> Result<RecordPlan> {
-    let backend = resolve_backend(req.backend)?;
     let mut warnings = vec![];
+    let backend = match resolve_backend(req.backend) {
+        Ok(b) => b,
+        Err(e) => {
+            // Planning must not fail on a missing tool (dry-run should still
+            // show what would happen); `start` re-checks and fails for real.
+            warnings.push(e.to_string());
+            match req.backend {
+                RecordBackend::Wf => Backend::Wf,
+                _ => Backend::Gsr,
+            }
+        }
+    };
     let dir = paths::screenrecord_dir(cfg.paths.recordings.as_deref());
     let final_path = match &req.out {
         Some(p) => p.clone(),
@@ -323,6 +334,7 @@ pub fn start(cfg: &Config, plan: &RecordPlan) -> Result<RecordingState> {
     if let Some(st) = load_state() {
         return Err(Error::AlreadyRecording(st.final_path));
     }
+    resolve_backend(plan.request.backend)?;
     let palette = crate::theme::Palette::load();
     let (monitors, clients) = if hypr::available() { (hypr::monitors().unwrap_or_default(), hypr::clients().unwrap_or_default()) } else { (vec![], vec![]) };
 
