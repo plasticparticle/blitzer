@@ -1,0 +1,52 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+blitzer is a Rust workspace for screenshots, annotation and screen recording. It targets one desktop only: Omarchy (Arch + Hyprland, Wayland). It *composes* that desktop's tools (grim, slurp, hyprpicker, gpu-screen-recorder, wl-copy, tesseract, ffmpeg, hyprctl) instead of replacing them. `ARCHITECTURE.md` is the design contract and is kept in sync with the code. Read §0 (spec challenges), §8 (what the tests prove) and §10 (known gaps) before making non-trivial changes. `docs/DBUS.md` documents the D-Bus service.
+
+## Commands
+
+CI (`.github/workflows/ci.yml`) runs with `RUSTFLAGS=-D warnings`, so warnings fail the build.
+
+```sh
+cargo fmt --all --check                               # rustfmt.toml: max_width 200
+cargo clippy --workspace --all-features --all-targets
+cargo test --workspace --all-features                 # unit + golden
+cargo test -p blitzer-core --all-features capture::   # one module / one test by name filter
+cargo test -p blitzer-annotate --test golden shapes   # a single golden test
+
+# Integration scripts: run from the repo root after `cargo build --workspace --all-features`.
+# Each takes an optional target dir (default ./target/debug).
+./tests/cli-integration.sh                            # CLI with stubbed grim/slurp/gsr/wl-copy/pkill
+dbus-run-session -- ./tests/dbus-integration.sh       # daemon on a private session bus
+./tests/editor-smoke.sh                               # GTK editor under broadway (needs gtk4-broadwayd; skips if absent)
+```
+
+Cargo features `ocr`, `redact` (implies `ocr`) and `scroll` exist on both `blitzer` and `blitzer-core`. They are off by default, so pass `--all-features` or the matching modules will not compile or be tested. The GUI binaries are separate crates, not features; select them with `-p`.
+
+**Golden images** (`crates/blitzer-annotate/tests/golden/*.png`) must match byte for byte. On a mismatch the actual image goes to `tests/golden/actual/` (gitignored). Regenerate with `BLITZER_UPDATE_GOLDEN=1 cargo test -p blitzer-annotate`, and only when the rendering change is intended. The text test needs **DejaVuSans-Bold** (`ttf-dejavu` on Arch, `fonts-dejavu-core` in CI). Every text path renders at weight 700, so pinning the regular face breaks the match. An explicit `BLITZER_FONT_FILE` wins over the well-known paths. Without the font the test skips locally but fails when `CI` is set, so a local green run without the font does not prove text rendering is unchanged.
+
+**Packaging**: `cd packaging && makepkg -si` builds the committed HEAD of this checkout (a `git+file://` source). Uncommitted changes are not included.
+
+## Architecture
+
+Two toolkit-free libraries sit under six binaries:
+
+- **`blitzer-core`** (lib): config, paths/filenames, theme, Hyprland IPC, capture and record backends, history (SQLite), notify, clipboard, share, trim, Omarchy compat argument mapping. It has no GUI dependency so it can be tested without a display.
+- **`blitzer-annotate`** (lib): the `.blitz` layer model and a deterministic tiny-skia renderer. It avoids cairo/GTK so that output is byte-identical in CI.
+- **`blitzer`** (`crates/blitzer-cli`): the CLI. There is one module per verb in `src/verbs/`.
+- **`blitzer-daemon`**: the `org.omarchy.Blitzer` session-bus service (zbus, async-io). It is optional.
+- **`blitzer-overlay`**, **`blitzer-pin`**, **`blitzer-cam`**: smithay-client-toolkit layer-shell clients that draw with tiny-skia. `blitzer-cam` reads v4l2 with raw ioctls.
+- **`blitzer-editor`**: GTK4/libadwaita. This is the *only* crate allowed to depend on GTK.
+
+Cross-cutting rules that are not obvious from any single file:
+
+- **The CLI never depends on the daemon.** Verbs run in-process, so a keybinding never waits on D-Bus. When the daemon is running, the CLI announces results to it fire-and-forget (`dbus_client::announce_capture` / `announce_record`) so subscribers still get signals. History rows are written by the CLI directly.
+- **Recording state is a file**: `$XDG_RUNTIME_DIR/blitzer/recording.json` (`record::state_file`). The CLI and daemon share it, and the daemon polls it every 2 s to notice CLI-initiated changes. Every state change also sends `pkill -RTMIN+8 waybar`, which keeps Omarchy's stock Waybar indicator working.
+- **External tools are resolved at runtime, never at build time.** A missing tool maps to `Error::ToolMissing` → exit code 4 / JSON `tool_missing`, and `blitzer doctor` reports it. Sibling binaries are found on `PATH`, or through `BLITZER_OVERLAY_BIN`, `BLITZER_PIN_BIN`, `BLITZER_DAEMON_BIN` and `BLITZER_EDITOR_BIN`. The integration tests rely on this, together with stub scripts prepended to `PATH`.
+- **The CLI contract is stable.** Every verb supports `--json` (only JSON on stdout) and `--dry-run` (no side effects). Exit codes: 0 ok, 1 error, 2 usage, 3 selection cancelled, 4 tool missing, 5 daemon unreachable. The JSON shape may only grow; see ARCHITECTURE.md §3.
+- **Omarchy compatibility is checked against real scripts.** `blitzer capture --compat` and `blitzer record --compat` accept the argument vocabulary of Omarchy's `omarchy-capture-screenshot` and `-screenrecording`, in both current and legacy spellings. The source of truth is the vendored copies in `compat/omarchy-reference/`, not the brief. Omarchy's filename conventions (`screenshot-%Y-%m-%d_%H-%M-%S.png` and `screenrecording-….mp4`) and its notification text `"Geblitzt."` are part of that contract.
+- **Never write under `~/.local/share/omarchy`**, because `omarchy-update` overwrites it. Integration goes through user-owned seams only: `~/.config/hypr/bindings.conf`, `OMARCHY_SCREENSHOT_EDITOR`, `~/.config/omarchy/extensions/menu.sh`, and the opt-in shims in `~/.local/bin`. `scripts/blitzer-install --remove` must be able to undo every one of them.
+- **`.blitz` files are non-destructive JSON sidecars** next to the PNG. They record the source's SHA-256. Unknown layer kinds must survive a load/save round trip unchanged; the renderer skips them with a warning.
+- **The GUI binaries are largely unverified at runtime.** The overlay, pin and cam binaries have never run against a compositor, and nothing has ever clicked through the editor. Say so honestly and do not claim a GUI change works because it compiles. The per-crate READMEs state this too.
+- Logging: set `BLITZER_LOG=debug` (env_logger).

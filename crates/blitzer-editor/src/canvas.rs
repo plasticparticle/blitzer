@@ -358,6 +358,11 @@ fn draw(ui: &Ui, cr: &cairo::Context, w: i32, h: i32) {
     let generation = st.generation;
     if view.surface.as_ref().map(|(g, _)| *g != generation).unwrap_or(true) {
         if let Some(surface) = to_surface(st.preview()) {
+            // The smoke test waits for this line: a window can map with a
+            // canvas that never paints (see `window::build`).
+            if view.surface.is_none() && std::env::var_os("BLITZER_EDITOR_TRACE").is_some() {
+                eprintln!("blitzer-editor: canvas painted {}x{} at zoom {zoom:.2}", surface.width(), surface.height());
+            }
             view.surface = Some((generation, surface));
         }
     }

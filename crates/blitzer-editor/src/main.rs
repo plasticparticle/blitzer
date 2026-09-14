@@ -50,9 +50,11 @@ fn main() -> Result<()> {
 
     let app = adw::Application::builder().application_id(APP_ID).flags(gtk::gio::ApplicationFlags::NON_UNIQUE).build();
     let pending: Rc<RefCell<Option<state::EditorState>>> = Rc::new(RefCell::new(Some(state)));
+    // Owns the window's UI state for the application's lifetime.
+    let ui: RefCell<Option<Rc<window::Ui>>> = RefCell::new(None);
     app.connect_activate(move |app| {
         if let Some(state) = pending.borrow_mut().take() {
-            window::build(app, state, source_changed);
+            *ui.borrow_mut() = Some(window::build(app, state, source_changed));
         }
     });
     // Arguments were parsed by clap; keep GTK from re-parsing them.

@@ -34,8 +34,11 @@ pub struct Ui {
     pub force_close: Cell<bool>,
 }
 
-/// Builds and presents the editor window.
-pub fn build(app: &adw::Application, state: EditorState, source_changed: bool) {
+/// Builds and presents the editor window. Every signal handler holds only a
+/// weak reference to the returned `Ui`, so the caller must keep it alive for
+/// as long as the window is open; dropping it silently disconnects the canvas,
+/// the tools and the shortcuts.
+pub fn build(app: &adw::Application, state: EditorState, source_changed: bool) -> Rc<Ui> {
     apply_theme(&state);
     let state = Rc::new(RefCell::new(state));
 
@@ -162,6 +165,7 @@ pub fn build(app: &adw::Application, state: EditorState, source_changed: bool) {
     if source_changed {
         ui.toast("Source image changed since this project was saved");
     }
+    ui
 }
 
 impl Ui {

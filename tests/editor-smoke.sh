@@ -49,7 +49,7 @@ echo "== headless export (no display needed)"
 [[ $? -eq 0 && -s "$ROOT/exported.png" ]] && ok "--export writes a PNG and exits 0" || bad "--export" "$(cat "$ROOT/export.log")"
 
 echo "== window construction under broadway"
-BROADWAY_DISPLAY=":$DISPLAY_NUM" GDK_BACKEND=broadway GSK_RENDERER=cairo \
+BROADWAY_DISPLAY=":$DISPLAY_NUM" GDK_BACKEND=broadway GSK_RENDERER=cairo BLITZER_EDITOR_TRACE=1 \
   "$EDITOR" "$ROOT/shot.png" > "$ROOT/editor.log" 2>&1 &
 ED=$!
 sleep 6
@@ -58,6 +58,11 @@ if kill -0 $ED 2>/dev/null; then
 else
   wait $ED; bad "editor alive after construction" "exited $? — $(head -20 "$ROOT/editor.log")"
 fi
+# Staying alive is not enough: the UI state was once dropped right after
+# construction, which left a mapped window whose canvas never painted.
+grep -q 'canvas painted 96x96' "$ROOT/editor.log" \
+  && ok "canvas paints the image" \
+  || bad "canvas paints the image" "no paint trace — $(head -5 "$ROOT/editor.log")"
 grep -qiE 'panicked|GLib-GObject-CRITICAL|Gtk-CRITICAL' "$ROOT/editor.log" \
   && bad "no critical warnings" "$(grep -iE 'panicked|CRITICAL' "$ROOT/editor.log" | head -5)" \
   || ok "no panics or GTK criticals"

@@ -34,7 +34,7 @@ jobs:
         # reproducible regardless of the runner's font set.
         run: |
           sudo apt-get install -y --no-install-recommends fonts-dejavu-core
-          export BLITZER_FONT_FILE=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
+          export BLITZER_FONT_FILE=/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf
           cargo test --workspace --all-features
       - name: Upload golden-image diffs
         if: failure()

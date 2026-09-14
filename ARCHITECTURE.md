@@ -431,14 +431,20 @@ with stated limits; **rejected** = not built, with the reason.
 
 ## 7. Feature flags (Cargo)
 
+Defined on both `blitzer` and `blitzer-core` (the CLI's features forward to
+the library's):
+
 | Feature | Default | Gates |
 |---|---|---|
-| `native-overlay` | on | builds `blitzer-overlay` (sctk). Off → slurp only. |
-| `editor` | on | builds `blitzer-editor` (GTK4/libadwaita). |
 | `ocr` | off | `blitzer ocr`, history OCR indexing (needs `tesseract` at runtime). |
 | `redact` | off | PII detection (implies `ocr`). |
 | `scroll` | off | experimental scrolling capture + browser full-page. |
-| `cam` | on | `blitzer-cam` PiP (needs PipeWire at runtime). |
+
+The GUI binaries are not feature-gated: `blitzer-overlay`, `blitzer-editor`,
+`blitzer-pin` and `blitzer-cam` are separate workspace crates, so a build
+without one of them selects packages (`cargo build -p blitzer -p
+blitzer-daemon`) instead of turning a feature off. Without `blitzer-overlay`
+on `PATH`, selection falls back to `slurp`.
 
 Runtime absence of a tool is never a build error: `blitzer doctor` lists what
 is missing and every verb fails with exit code 4 and a `tool_missing` error.
@@ -455,7 +461,7 @@ What runs, and what it actually proves:
 | Golden image | `cargo test -p blitzer-annotate` | the renderer, byte-exactly. Four fixtures under `crates/blitzer-annotate/tests/golden/` cover shapes, redaction effects, canvas crop/padding/shadow/border, and text/steps/callouts. Text tests pin `BLITZER_FONT_FILE` so they do not depend on the runner's fonts; on mismatch the actual PNG is written to `tests/golden/actual/` and uploaded by CI. Regenerate with `BLITZER_UPDATE_GOLDEN=1`. |
 | CLI end-to-end | `tests/cli-integration.sh` | 40 assertions with grim, slurp, wl-copy, pkill and gpu-screen-recorder replaced by stubs that record their invocation: argument construction, the whole recording state machine (start → pause → resume → stop, double-start refusal, stop-when-idle), Waybar signalling, history and search, the `.blitz` render path including an unknown layer kind, `--json` shapes, and every documented exit code. |
 | D-Bus | `dbus-run-session -- tests/dbus-integration.sh` | 15 assertions against a live daemon on a private session bus: the four interfaces, signals, properties, that a state change made by the *CLI* still reaches D-Bus subscribers as `StateChanged` + `PropertiesChanged`, and that a missing tool surfaces as a D-Bus error. |
-| Editor startup | `tests/editor-smoke.sh` | that `blitzer-editor` constructs its whole window — header bar, tool group, colour swatches, CSS provider, gestures, canvas — against a real GDK backend (`broadway`, which needs no display server), survives, logs no GTK criticals, and exits on SIGTERM. It does *not* click anything. |
+| Editor startup | `tests/editor-smoke.sh` | that `blitzer-editor` constructs its whole window — header bar, tool group, colour swatches, CSS provider, gestures, canvas — against a real GDK backend (`broadway`, which needs no display server), survives, paints the image onto its canvas, logs no GTK criticals, and exits on SIGTERM. It does *not* click anything. |
 | Packaging | CI `package` job | the PKGBUILD sources cleanly, leads its `pkgdesc` with the search terms, and declares the dependencies it needs. |
 
 `.github/workflows/ci.yml` runs all of the above on every push. It also has a

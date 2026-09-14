@@ -15,7 +15,8 @@ depends=(
   'wayland'
   'sqlite'
 )
-makedepends=('cargo' 'rust' 'pkgconf')
+makedepends=('cargo' 'rust' 'pkgconf' 'git')
+checkdepends=('ttf-dejavu')  # pinned font for the byte-exact text golden test
 optdepends=(
   'slurp: fallback selection overlay'
   'hyprland: window snapping, window/output capture'
@@ -33,18 +34,20 @@ optdepends=(
 )
 provides=('blitzer')
 conflicts=('blitzer-git')
-source=("$pkgname-$pkgver.tar.gz::$url/archive/v$pkgver.tar.gz")
+# Builds the committed HEAD of the checkout this PKGBUILD lives in (README:
+# clone, cd packaging, makepkg -si). No release tag exists to download yet.
+source=("$pkgname::git+file://$(git -C "${startdir:-.}" rev-parse --show-toplevel 2>/dev/null)")
 sha256sums=('SKIP')
 options=('!lto')
 
 prepare() {
-  cd "$pkgname-$pkgver"
+  cd "$pkgname"
   export RUSTUP_TOOLCHAIN=stable
   cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
 }
 
 build() {
-  cd "$pkgname-$pkgver"
+  cd "$pkgname"
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
   # ocr/redact/scroll are runtime-optional: the binaries only need the tools when the verb is used.
@@ -52,13 +55,15 @@ build() {
 }
 
 check() {
-  cd "$pkgname-$pkgver"
+  cd "$pkgname"
   export RUSTUP_TOOLCHAIN=stable
-  cargo test --frozen --release -p blitzer-core -p blitzer-annotate
+  # CI=1 makes the text golden test fail rather than skip if the font is missing.
+  CI=1 BLITZER_FONT_FILE=/usr/share/fonts/TTF/DejaVuSans-Bold.ttf \
+    cargo test --frozen --release -p blitzer-core -p blitzer-annotate
 }
 
 package() {
-  cd "$pkgname-$pkgver"
+  cd "$pkgname"
   for bin in blitzer blitzer-daemon blitzer-overlay blitzer-editor blitzer-pin blitzer-cam; do
     install -Dm755 "target/release/$bin" "$pkgdir/usr/bin/$bin"
   done
