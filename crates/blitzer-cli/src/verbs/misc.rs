@@ -52,8 +52,23 @@ pub fn doctor(ctx: &Ctx) -> Result<()> {
                 if found { String::new() } else { String::from("  (missing)") }
             ));
         }
-        s.push_str(&format!("  [{}] ydotoold socket (experimental scrolling capture)", if v["ydotoold_socket"].as_bool() == Some(true) { "ok" } else { "--" }));
-        s
+        s.push_str(&format!("  [{}] ydotoold socket (experimental scrolling capture)\n", if v["ydotoold_socket"].as_bool() == Some(true) { "ok" } else { "--" }));
+        // Tools above are only located; these were exercised.
+        s.push_str("integrations:\n");
+        for c in v["checks"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+            let mark = match (c["ok"].as_bool() == Some(true), c["skipped"].as_bool() == Some(true)) {
+                (_, true) => "--",
+                (true, _) => "ok",
+                (false, _) => "!!",
+            };
+            s.push_str(&format!("  [{}] {:<26} {}\n", mark, c["name"].as_str().unwrap_or(""), c["detail"].as_str().unwrap_or("")));
+        }
+        let failed = v["checks"].as_array().map(|a| a.iter().filter(|c| c["ok"].as_bool() == Some(false)).count()).unwrap_or(0);
+        if failed > 0 {
+            let total = v["checks"].as_array().map(|a| a.len()).unwrap_or(0);
+            s.push_str(&format!("\n{failed} of {total} integrations failed. blitzer keeps working without them, and nothing else reports it."));
+        }
+        s.trim_end().to_string()
     });
     Ok(())
 }

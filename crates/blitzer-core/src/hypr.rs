@@ -216,6 +216,17 @@ pub fn window_at(clients: &[Client], monitors: &[Monitor], x: i32, y: i32) -> Op
 /// for the duration of a capture so the cursor plane is not composited into
 /// the frame, then restores the previous value. Only used for
 /// `cursor = "exclude"`; the default relies on grim's default (no cursor).
+/// Confirms that setting an option works, by writing
+/// `cursor:no_hardware_cursors` back to the value it already has. No visible
+/// effect, but it exercises exactly the path `CursorGuard` depends on, which
+/// silently stopped working when Hyprland moved to a Lua config.
+pub fn self_test_set_option() -> Result<String> {
+    let key = "cursor:no_hardware_cursors";
+    let current = get_option_int(key)?.ok_or_else(|| Error::Other(anyhow::anyhow!("{key}: no value")))?;
+    keyword(key, &current.to_string())?;
+    Ok(format!("{key} = {current}"))
+}
+
 pub struct CursorGuard {
     previous: Option<i64>,
     active: bool,

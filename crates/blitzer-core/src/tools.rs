@@ -60,10 +60,89 @@ pub struct ToolStatus {
 #[derive(Debug, Serialize)]
 pub struct Doctor {
     pub tools: Vec<ToolStatus>,
+    /// Integrations exercised for real, not merely located on PATH.
+    pub checks: Vec<Check>,
     pub wayland: bool,
     pub hyprland: bool,
     pub theme_dir: Option<PathBuf>,
     pub ydotoold_socket: bool,
+}
+
+/// One integration, tried rather than assumed. Every Omarchy 4 breakage that
+/// shipped unnoticed was a tool that existed and did not work, so presence on
+/// PATH is not evidence of anything.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Check {
+    pub name: &'static str,
+    pub ok: bool,
+    /// What was observed: the working configuration, or why it failed.
+    pub detail: String,
+    /// Not applicable here (no compositor, nothing installed), so not a fault.
+    pub skipped: bool,
+}
+
+impl Check {
+    fn pass(name: &'static str, detail: impl Into<String>) -> Check {
+        Check { name, ok: true, detail: detail.into(), skipped: false }
+    }
+    fn fail(name: &'static str, detail: impl Into<String>) -> Check {
+        Check { name, ok: false, detail: detail.into(), skipped: false }
+    }
+    fn skip(name: &'static str, detail: impl Into<String>) -> Check {
+        Check { name, ok: true, detail: detail.into(), skipped: true }
+    }
+}
+
+/// Whether blitzer-install's block sits in the bindings file Hyprland loads.
+/// Reading `hyprctl binds` cannot answer this: under the Lua provider the
+/// dispatcher is an opaque handle, not the command.
+fn bindings_check() -> Check {
+    let hypr = crate::paths::config_dir().parent().map(|p| p.join("hypr")).unwrap_or_default();
+    let candidates = [("bindings.lua", hypr.join("bindings.lua")), ("bindings.conf", hypr.join("bindings.conf"))];
+    for (name, path) in &candidates {
+        let Ok(text) = std::fs::read_to_string(path) else { continue };
+        if text.contains("blitzer capture") {
+            return Check::pass("hyprland bindings", format!("blitzer block present in {name}"));
+        }
+    }
+    let lua = hypr.join("hyprland.lua").exists();
+    let expected = if lua { "bindings.lua" } else { "bindings.conf" };
+    if candidates.iter().any(|(_, p)| p.exists()) {
+        Check::fail("hyprland bindings", format!("no blitzer block in {expected}; run blitzer-install"))
+    } else {
+        Check::skip("hyprland bindings", "no Hyprland bindings file; run blitzer-install")
+    }
+}
+
+fn checks() -> Vec<Check> {
+    let mut out = Vec::new();
+
+    out.push(match crate::notify::self_test() {
+        Ok(how) => Check::pass("notifications", how),
+        Err(why) => Check::fail("notifications", why),
+    });
+
+    let palette = crate::theme::Palette::load();
+    let theme_dir = crate::paths::omarchy_theme_dir();
+    out.push(if !theme_dir.exists() {
+        Check::skip("omarchy theme", "no active theme directory")
+    } else if palette.source == "builtin" {
+        Check::fail("omarchy theme", format!("{} has no palette blitzer can read; using builtin colours", theme_dir.display()))
+    } else {
+        Check::pass("omarchy theme", format!("{} from {}, accent {}", if palette.is_light { "light" } else { "dark" }, palette.source, palette.accent.to_hex()))
+    });
+
+    out.push(if !crate::hypr::available() {
+        Check::skip("hyprland options", "not running under Hyprland")
+    } else {
+        match crate::hypr::self_test_set_option() {
+            Ok(what) => Check::pass("hyprland options", what),
+            Err(why) => Check::fail("hyprland options", format!("cursor exclusion will not work: {why}")),
+        }
+    });
+
+    out.push(bindings_check());
+    out
 }
 
 pub fn doctor() -> Doctor {
@@ -98,6 +177,7 @@ pub fn doctor() -> Doctor {
     let ydotoold_socket = std::env::var_os("YDOTOOL_SOCKET").map(PathBuf::from).or_else(|| Some(PathBuf::from("/tmp/.ydotool_socket"))).map(|p| p.exists()).unwrap_or(false);
     Doctor {
         tools,
+        checks: checks(),
         wayland: std::env::var_os("WAYLAND_DISPLAY").is_some(),
         hyprland: std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some(),
         theme_dir: if theme_dir.exists() { Some(theme_dir) } else { None },

@@ -115,6 +115,30 @@ pub fn command_for(glyph: &str, headline: &str, body: Option<&str>, image: Optio
     }
 }
 
+/// Name of the detected interface, for diagnostics.
+pub fn style_name() -> &'static str {
+    match style() {
+        Style::Modern => "omarchy 4 style",
+        Style::Legacy => "legacy style",
+    }
+}
+
+/// Sends a real notification and waits for the result, so `doctor` can tell a
+/// working notifier from one that rejects our arguments. This is the check
+/// that was missing: the tool was present, on PATH, and failing every call.
+pub fn self_test() -> std::result::Result<String, String> {
+    let Some((bin, args)) = command_for(GLYPH_CAMERA, "blitzer", Some("notifications are working"), None) else {
+        return Err("neither omarchy-notification-send nor notify-send is installed".into());
+    };
+    let out = Command::new(bin).args(&args).output().map_err(|e| format!("{bin}: {e}"))?;
+    if out.status.success() {
+        Ok(if bin == BIN { format!("{bin}, {}", style_name()) } else { bin.to_string() })
+    } else {
+        let why = String::from_utf8_lossy(&out.stderr);
+        Err(format!("{bin} exited {}: {}", out.status.code().unwrap_or(-1), why.lines().next().unwrap_or("").trim()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
