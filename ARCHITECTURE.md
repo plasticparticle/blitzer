@@ -82,7 +82,10 @@ and `blitzer-install --remove` undoes every hook.
 **Consequences of the correction.** Three further assumptions in the brief
 fell with it, all handled in the code rather than papered over:
 
-- *Cursor.* Omarchy does not toggle `cursor:no_hardware_cursors`. It relies
+- *Cursor.* Omarchy toggles `cursor:no_hardware_cursors` in its own capture
+  script, through `hyprctl eval "hl.config({...})"` since the Lua config
+  provider rejects `hyprctl keyword` outright. blitzer's `hypr::keyword` does
+  the same, with `keyword` as the legacy fallback. Beyond that it relies
   on grim's default (no cursor) and gets a frozen frame from
   `hyprpicker -r -z`, kept alive until grim has finished. blitzer does the
   same; `cursor = "exclude"` is the only setting that touches the Hyprland
@@ -225,15 +228,15 @@ against the scripts vendored in `compat/omarchy-reference/`.
 |---|---|
 | `PRINT` → `omarchy-capture-screenshot [smart\|region\|windows\|fullscreen] [slurp\|copy\|save] [--editor=…]` | `blitzer capture --compat <same args>`. `slurp` (the default) = save + copy + notify, `copy` = clipboard only, `save` = file only. Filenames identical: `screenshot-%Y-%m-%d_%H-%M-%S.png`. |
 | `ALT+PRINT` → `omarchy-menu screenrecord` → `omarchy-capture-screenrecording [--with-*]` | `blitzer record --compat <same flags>`, including `--stop-recording` (exit 1 when idle) and the toggle-on-second-call behaviour. Filenames `screenrecording-%Y-%m-%d_%H-%M-%S.mp4`. |
-| `SUPER+CTRL+PRINT` → `omarchy-capture-text-extraction` | `blitzer ocr region --copy`, honouring `OMARCHY_OCR_LANGS` and the same tesseract flags (`--oem 1 --psm 6 --dpi 300 -c preserve_interword_spaces=1`). |
-| `~/.config/hypr/bindings.conf` | The user's own file; `omarchy-update` never touches it. The installer appends one delimited block and removes it again on `--remove`. |
-| `OMARCHY_SCREENSHOT_EDITOR` | Set to `blitzer-editor` in `~/.config/hypr/envs.conf`, so Omarchy's *own* screenshot flow opens blitzer's editor even when its script runs. |
-| `~/.config/omarchy/extensions/menu.sh` | Sourced by `omarchy-menu` after its own definitions, so redefining `show_capture_menu` / `show_screenrecord_menu` there is supported, not a hack. |
+| `SUPER+CTRL+PRINT` → `omarchy-capture-text` (was `omarchy-capture-text-extraction` before Omarchy 4) | `blitzer ocr region --copy`, honouring `OMARCHY_OCR_LANGS` and the same tesseract flags (`--oem 1 --psm 6 --dpi 300 -c preserve_interword_spaces=1`). `--shim` installs both names. |
+| `~/.config/hypr/bindings.lua` (`bindings.conf` before Omarchy 4) | The user's own file, loaded after Omarchy's defaults, so `hl.unbind` there wins. The installer appends one delimited block and removes it again on `--remove`. It picks the Lua or the `.conf` form from whether `~/.config/hypr/hyprland.lua` exists, falling back to `hyprctl systeminfo`'s `configProvider`. |
+| `OMARCHY_SCREENSHOT_EDITOR` | Set to `blitzer-editor` so Omarchy's *own* screenshot flow opens blitzer's editor even when its script runs. On Omarchy 4 this is `hl.env(...)` inside the same Lua block, because the keybind dispatcher does not see `hyprctl setenv`; before that, a line in `envs.conf`. Omarchy's default is now `tensaku-edit`. |
+| `~/.config/omarchy/extensions/menu.sh` | Pre-4 only: sourced by the shell `omarchy-menu` after its own definitions, so redefining `show_capture_menu` / `show_screenrecord_menu` there was supported. **Omarchy 4's menu is Quickshell** and extends through `~/.config/omarchy/extensions/omarchy-menu.jsonc`, keyed by dotted id (`trigger.capture.*`). blitzer does not write that file yet, so on Omarchy 4 the Capture submenu still drives Omarchy; the installer says so rather than writing a `menu.sh` nothing reads. |
 | `OMARCHY_SCREENSHOT_DIR`, `OMARCHY_SCREENRECORD_DIR`, `XDG_PICTURES_DIR`, `XDG_VIDEOS_DIR` | Read in that precedence, with `user-dirs.dirs` parsed like Omarchy does; config can override, `--out` wins over everything. |
 | `omarchy-notification-send <glyph> <headline> [description] [opts]` | Used when present, `notify-send` with the same `glyph + 4 spaces` summary convention otherwise. Text after a capture: **"Geblitzt."** |
-| Waybar `custom/screenrecording-indicator` (signal 8) | The stock module greps for a live `gpu-screen-recorder`; blitzer spawns exactly that binary and sends `pkill -RTMIN+8 waybar` on every state change, so it keeps working untouched. |
+| Waybar `custom/screenrecording-indicator` (signal 8) | The stock module greps for a live `gpu-screen-recorder`; blitzer spawns exactly that binary and sends `pkill -RTMIN+8 waybar` on every state change, so it keeps working untouched. **Omarchy 4 replaced Waybar with a Quickshell bar**, whose indicator detects the same process but refreshes through `omarchy-shell -q omarchy.indicators refresh`. blitzer still only sends the Waybar signal, so on Omarchy 4 the indicator is correct but not prompt. |
 | `hyprpicker -r -z` | The frozen-frame trick, kept alive until grim has captured. |
-| Theme `~/.config/omarchy/current/theme/` | `core::theme` reads `colors.toml` (the real format: `accent`, `background`, `foreground`, `selection_*`, `color0..15`), else `alacritty.toml`, else `waybar.css`; a `light.mode` file in the theme dir selects light. |
+| Theme `~/.local/state/omarchy/current/theme/` (`~/.config/omarchy/current/theme/` before Omarchy 4; both accepted) | `core::theme` reads `colors.toml` (`mode`, `accent`, `background`, `foreground`, `selection`, named colours), else `alacritty.toml`, else `waybar.css`. `mode = "light"` marks a light theme; a `light.mode` marker file is the pre-4 signal, and the background's luminance is the last resort. |
 | `hyprctl` | `clients -j`, `monitors -j`, `cursorpos -j`, `activewindow -j`, `keyword`, `dispatch`, over `$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket.sock` directly, with the `hyprctl` binary as fallback. |
 | Click-to-snap | Omarchy's rule (a selection under 20 px² is a click and snaps to the containing window or monitor rectangle) is reimplemented in `capture::snap_click`, with a unit test. |
 | Post-processing | Omarchy trims the first 100 ms and loudness-normalises audio after recording; `record::postprocess` does the same and is on by default. |
@@ -369,8 +372,10 @@ every viewer but carries edits is surprising, and metadata-stripping tools
 SQLite, WAL mode. Tables `captures(id, path, kind, created_at, width,
 height, duration_ms, geometry, monitor, app_class, title, sha256, thumb_path,
 blitz_path)`, `tags(capture_id, tag)`, `ocr(capture_id, lang, text)` with an
-FTS5 virtual table `ocr_fts` (only populated when OCR indexing is on).
-Thumbnails are 256 px WebP in `$XDG_CACHE_HOME/blitzer/thumbs/`.
+FTS5 virtual table `search_fts` over title, app class, tags and OCR text.
+Title, app class and tags are always indexed; the `ocr` column is filled only
+by `blitzer ocr --index`.
+Thumbnails are 256 px PNG in `$XDG_CACHE_HOME/blitzer/thumbs/`.
 
 ### 5.4 Filenames
 
@@ -470,9 +475,13 @@ What runs, and what it actually proves:
 | CLI end-to-end | `tests/cli-integration.sh` | 40 assertions with grim, slurp, wl-copy, pkill and gpu-screen-recorder replaced by stubs that record their invocation: argument construction, the whole recording state machine (start → pause → resume → stop, double-start refusal, stop-when-idle), Waybar signalling, history and search, the `.blitz` render path including an unknown layer kind, `--json` shapes, and every documented exit code. |
 | D-Bus | `dbus-run-session -- tests/dbus-integration.sh` | 15 assertions against a live daemon on a private session bus: the four interfaces, signals, properties, that a state change made by the *CLI* still reaches D-Bus subscribers as `StateChanged` + `PropertiesChanged`, and that a missing tool surfaces as a D-Bus error. |
 | Editor startup | `tests/editor-smoke.sh` | that `blitzer-editor` constructs its whole window — header bar, tool group, colour swatches, CSS provider, gestures, canvas — against a real GDK backend (`broadway`, which needs no display server), survives, paints the image onto its canvas, logs no GTK criticals, and exits on SIGTERM. It does *not* click anything. |
+| Installer | `tests/install-test.sh` | that `blitzer-install` writes to the bindings file the fake HOME presents (Lua for Omarchy 4, `.conf` before it), is idempotent, cleans a block left in the other layout, and that `--remove` reverses it without touching the user's own lines. The installer's whole failure mode is writing somewhere nothing reads, which no other test can see. |
 | Packaging | CI `package` job | the PKGBUILD sources cleanly, leads its `pkgdesc` with the search terms, and declares the dependencies it needs. |
 
-`.github/workflows/ci.yml` runs all of the above on every push. It also has a
+`.github/workflows/ci.yml` runs all of the above on every push. Lint runs
+*after* the tests and every step from the CLI integration onward carries
+`if: !cancelled()`, because nine clippy errors once kept the entire suite from
+running for two months without that being visible in the job summary. It also has a
 **`hyprland` job that is `continue-on-error`**: it starts a headless Hyprland
 in an Arch container and runs a real `capture output`. That job has *not*
 been validated on a GitHub runner — headless wlroots support varies by
@@ -526,6 +535,10 @@ Stated plainly rather than left to be discovered:
   membership, and fails on fixed headers or animated content. It says so and
   names the missing prerequisite.
 - **No face detection** in redaction assist.
+- **The daemon trusts the whole session bus.** It checks no sender, so any
+  process in the session can capture the screen silently, write the result to
+  a chosen path, and read history metadata. `docs/DBUS.md` says so under
+  "Who may call this"; the daemon is optional and nothing in Tier 1 needs it.
 - **The daemon polls** the recording state every 2 s to notice changes made
   by the CLI. A file watch would be tidier; the poll is 3 lines and costs
   nothing measurable.

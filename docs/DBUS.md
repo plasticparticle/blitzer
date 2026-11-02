@@ -14,6 +14,32 @@ busctl --user introspect org.omarchy.Blitzer /org/omarchy/Blitzer
 
 Option dictionaries are `a{sv}`; keys mirror the CLI flags.
 
+## Who may call this
+
+The service performs no sender check, so **every process on your session bus
+can use all of it**, and because the name is activatable, calling it is enough
+to start the daemon. Treat access to the session bus as equivalent to access
+to blitzer itself.
+
+That matters more here than for most services, because Wayland deliberately
+withholds screen contents from applications and this hands them back:
+
+- `Capture` with an explicit `geometry` and `notify: false` takes a
+  screenshot with no overlay, no notification and no other trace, and `out`
+  writes it anywhere you can write.
+- `Record.Start` likewise records without showing a selection overlay.
+- `History.List` / `Search` / `Get` return capture paths, window titles and
+  app classes, plus OCR text for any capture that was indexed.
+  `History.Remove(id, true)` deletes the file from disk.
+- `Pin` puts an arbitrary image on screen.
+- `CaptureDone` is broadcast, so a subscriber learns when you captured and
+  which window it was.
+
+Screenshots routinely contain passwords and tokens. If that trade is not one
+you want, do not enable or activate the daemon: nothing in Tier 1 needs it,
+the CLI does every one of these jobs in-process, and `blitzer-install` leaves
+it disabled if you pass no arguments other than `--remove`.
+
 ## org.omarchy.Blitzer.Capture
 
 | Member | Signature | Notes |
