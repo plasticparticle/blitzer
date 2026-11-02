@@ -310,8 +310,12 @@ pub fn snap_rects(plan: &CapturePlan, clients: &[hypr::Client], monitors: &[hypr
     v
 }
 
-fn rects_stdin(plan: &CapturePlan, clients: &[hypr::Client], monitors: &[hypr::Monitor]) -> String {
-    snap_rects(plan, clients, monitors).iter().map(|r| format!("{}\n", r.to_slurp())).collect()
+/// Parses a selector's geometry line and applies the click rule. Both
+/// selectors go through here: the rule lived only in the slurp path for a
+/// while, so the native overlay returned four-pixel selections.
+fn parse_selection(stdout: &str, rects: &[Rect]) -> Result<Rect> {
+    let sel = stdout.trim().parse::<Rect>().map_err(|e| Error::Other(anyhow::anyhow!("{e}")))?;
+    Ok(snap_click(sel, rects))
 }
 
 /// Omarchy's rule: a selection smaller than 20 px² is a click; snap it to the
@@ -375,12 +379,12 @@ fn select_slurp(plan: &CapturePlan, palette: &Palette, clients: &[hypr::Client],
         Err(e) => return Err(e),
     };
     let s = String::from_utf8_lossy(&out.stdout);
-    let sel = s.trim().parse::<Rect>().map_err(|e| Error::Other(anyhow::anyhow!("{e}")))?;
-    Ok(snap_click(sel, &rects))
+    parse_selection(&s, &rects)
 }
 
 fn select_native(plan: &CapturePlan, palette: &Palette, clients: &[hypr::Client], monitors: &[hypr::Monitor], frozen: Option<&FrozenFrame>) -> Result<Rect> {
-    let rects = rects_stdin(plan, clients, monitors);
+    let snap = snap_rects(plan, clients, monitors);
+    let rects: String = snap.iter().map(|r| format!("{}\n", r.to_slurp())).collect();
     let mut cmd = Command::new(overlay_bin());
     cmd.arg("--mode").arg(if plan.request.mode == CaptureMode::Smart { "smart" } else { "region" });
     cmd.arg("--palette").arg(serde_json::to_string(palette)?);
@@ -400,7 +404,9 @@ fn select_native(plan: &CapturePlan, palette: &Palette, clients: &[hypr::Client]
         Err(e) => return Err(e),
     };
     let s = String::from_utf8_lossy(&out.stdout);
-    s.trim().parse::<Rect>().map_err(|e| Error::Other(anyhow::anyhow!("{e}")))
+    // The overlay has its own few-pixel drag threshold, so a press that
+    // drifts past it arrives here as a deliberate selection of a few pixels.
+    parse_selection(&s, &snap)
 }
 
 /// `grim -g` into `out`. Returns image dimensions.
@@ -576,6 +582,22 @@ pub fn open_editor(editor: &str, file: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Both selectors must apply the click rule. It lived only in the slurp
+    /// path, so a click through the native overlay produced a few pixels.
+    #[test]
+    fn a_click_snaps_whichever_selector_reported_it() {
+        let window = Rect::new(100, 100, 800, 600);
+        let rects = [window];
+        // A real drag is kept as it is.
+        assert_eq!(parse_selection("10,20 300x200\n", &rects).unwrap(), Rect::new(10, 20, 300, 200));
+        // A click, and a press that drifted a few pixels, snap to the window.
+        assert_eq!(parse_selection("400,300 0x0", &rects).unwrap(), window);
+        assert_eq!(parse_selection("400,300 4x4", &rects).unwrap(), window);
+        // A click outside every rectangle has nothing to snap to.
+        assert_eq!(parse_selection("5,5 2x2", &rects).unwrap(), Rect::new(5, 5, 2, 2));
+        assert!(parse_selection("not a geometry", &rects).is_err());
+    }
+
     #[test]
     fn plan_selects_backend_and_path() {
         let cfg = Config::default();
