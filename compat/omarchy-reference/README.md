@@ -11,7 +11,7 @@ layer is tested against (`blitzer-core/src/compat.rs`, `theme.rs`):
 | `omarchy-capture-text-extraction` | tesseract flags and `OMARCHY_OCR_LANGS` |
 | `waybar-screen-recording.sh` | the stock indicator checks `pgrep -f "^gpu-screen-recorder"` — blitzer runs the same binary, so it keeps working |
 | `omarchy-notification-send` | argument order `<glyph> <headline> [description] [notify-send options]` |
-| `theme-*-colors.toml` | palette parsing fixtures (`accent`, `background`, `foreground`, `selection_*`, `color0..15`) |
+| `theme-*-colors.toml` | palette parsing fixtures (`mode`, `accent`, `background`, `foreground`, `selection`, named colours) |
 | `bindings-utilities.conf` | the default PRINT bindings blitzer-install replaces |
 
 The build prompt for blitzer described older script names

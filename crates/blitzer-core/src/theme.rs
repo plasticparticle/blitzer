@@ -157,14 +157,19 @@ impl Palette {
     }
 
     pub fn from_theme_dir(dir: &Path) -> Palette {
-        let mut p = std::fs::read_to_string(dir.join("colors.toml"))
-            .ok()
-            .and_then(|t| Self::from_colors_toml(&t))
+        let colors = std::fs::read_to_string(dir.join("colors.toml")).ok();
+        let mut p = colors
+            .as_deref()
+            .and_then(Self::from_colors_toml)
             .or_else(|| std::fs::read_to_string(dir.join("alacritty.toml")).ok().and_then(|t| Self::from_alacritty(&t)))
             .or_else(|| std::fs::read_to_string(dir.join("waybar.css")).ok().and_then(|t| Self::from_waybar_css(&t)))
             .unwrap_or_default();
-        let marker = dir.join("light.mode").exists();
-        p.is_light = marker || (p.source != "builtin" && p.background.is_light());
+        // Omarchy 4 states the mode in colors.toml. Older themes used a
+        // `light.mode` marker file; failing both, judge by the background.
+        p.is_light = match colors.as_deref().and_then(mode_is_light) {
+            Some(light) => light,
+            None => dir.join("light.mode").exists() || (p.source != "builtin" && p.background.is_light()),
+        };
         p
     }
 
@@ -315,6 +320,14 @@ fn flatten(v: &toml::Value, prefix: &str, out: &mut Vec<(String, String)>) {
     }
 }
 
+/// `mode = "light"` / `"dark"` at the top of a theme's `colors.toml`, which
+/// is how Omarchy 4 marks a light theme. `None` when the key is absent.
+fn mode_is_light(colors_toml: &str) -> Option<bool> {
+    let doc: toml::Value = toml::from_str(colors_toml).ok()?;
+    let mode = doc.get("mode")?.as_str()?;
+    Some(mode.eq_ignore_ascii_case("light"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -332,11 +345,33 @@ mod tests {
         assert_eq!(p.background, Color::rgb(0x1a, 0x1b, 0x26));
         assert_eq!(p.foreground, Color::rgb(0xa9, 0xb1, 0xd6));
         assert_eq!(p.accent, Color::rgb(0x7a, 0xa2, 0xf7));
-        assert_eq!(p.selection, Color::rgb(0x7a, 0xa2, 0xf7));
+        assert_eq!(p.selection, Color::rgb(0x29, 0x2e, 0x42));
         assert_eq!(p.red, Color::rgb(0xf7, 0x76, 0x8e));
         assert_eq!(p.green, Color::rgb(0x9e, 0xce, 0x6a));
         let l = Palette::from_colors_toml(include_str!("../../../compat/omarchy-reference/theme-catppuccin-latte-colors.toml")).unwrap();
         assert!(l.background.is_light());
+    }
+
+    /// Omarchy 4 states the mode in colors.toml and ships no `light.mode`
+    /// file, so a light theme with a mid-tone background must still be read
+    /// as light.
+    #[test]
+    fn mode_key_decides_light_and_dark() {
+        let dark = include_str!("../../../compat/omarchy-reference/theme-tokyo-night-colors.toml");
+        let light = include_str!("../../../compat/omarchy-reference/theme-catppuccin-latte-colors.toml");
+        assert_eq!(mode_is_light(dark), Some(false));
+        assert_eq!(mode_is_light(light), Some(true));
+        assert_eq!(mode_is_light("background = \"#000000\"\n"), None, "absent key falls through to the marker file and the heuristic");
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("colors.toml"), light).unwrap();
+        assert!(Palette::from_theme_dir(dir.path()).is_light);
+        // An explicit mode wins over a stale marker file left by an older theme.
+        std::fs::write(dir.path().join("colors.toml"), dark).unwrap();
+        std::fs::write(dir.path().join("light.mode"), "").unwrap();
+        let p = Palette::from_theme_dir(dir.path());
+        assert!(!p.is_light);
+        assert_eq!(p.accent, Color::rgb(0x7a, 0xa2, 0xf7));
     }
     #[test]
     fn alacritty_theme() {

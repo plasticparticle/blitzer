@@ -35,8 +35,20 @@ pub fn thumbs_dir() -> PathBuf {
     cache_dir().join("thumbs")
 }
 /// Omarchy's active theme directory (a symlink maintained by omarchy-theme-set).
+///
+/// Omarchy 4 moved it from the config dir to the state dir. Prefer the new
+/// location, accept the old one, and name the new one when neither exists so
+/// the diagnostics point somewhere current.
 pub fn omarchy_theme_dir() -> PathBuf {
-    dirs::config_dir().unwrap_or_else(|| home().join(".config")).join("omarchy/current/theme")
+    let state = dirs::state_dir().unwrap_or_else(|| home().join(".local/state")).join("omarchy/current/theme");
+    if state.exists() {
+        return state;
+    }
+    let legacy = dirs::config_dir().unwrap_or_else(|| home().join(".config")).join("omarchy/current/theme");
+    if legacy.exists() {
+        return legacy;
+    }
+    state
 }
 
 /// Reads `user-dirs.dirs` for `XDG_PICTURES_DIR` / `XDG_VIDEOS_DIR`.
