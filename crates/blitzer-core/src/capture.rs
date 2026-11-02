@@ -567,11 +567,9 @@ pub fn open_editor(editor: &str, file: &Path) -> Result<()> {
             c.args(["--filename"]).arg(file).arg("--output-filename").arg(file).args(["--early-exit", "--actions-on-enter", "save-to-clipboard", "--save-after-copy", "--copy-command", "wl-copy"]);
             c
         }
-        custom => {
-            let mut c = Command::new("sh");
-            c.arg("-c").arg(custom.replace("{file}", &crate::share::shell_quote(&file.to_string_lossy())));
-            c
-        }
+        // Same positional-argument treatment as share.command: a path
+        // pasted into the template can break out of its quoting.
+        custom => crate::share::shell_command(custom, file),
     };
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     // Detach: the editor outlives the CLI.
