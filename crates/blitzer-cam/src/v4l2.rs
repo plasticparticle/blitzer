@@ -385,7 +385,7 @@ pub fn yuyv_to_rgba(src: &[u8], width: u32, height: u32, stride: usize, dst: &mu
     for row in 0..h {
         let s = &src[row * stride..row * stride + w * 2];
         let d = &mut dst[row * w * 4..(row + 1) * w * 4];
-        for (pair, out) in s.chunks_exact(4).zip(d.chunks_exact_mut(8)) {
+        for (pair, out) in s.as_chunks::<4>().0.iter().zip(d.as_chunks_mut::<8>().0.iter_mut()) {
             let (y0, u, y1, v) = (pair[0] as i32, pair[1] as i32, pair[2] as i32, pair[3] as i32);
             let (r0, g0, b0) = ycbcr_to_rgb(y0, u, v);
             let (r1, g1, b1) = ycbcr_to_rgb(y1, u, v);
@@ -772,14 +772,14 @@ mod tests {
         let white = [235u8, 128, 235, 128];
         let mut rgba = [0u8; 8];
         yuyv_to_rgba(&white, 2, 1, 4, &mut rgba).unwrap();
-        for px in rgba.chunks_exact(4) {
+        for px in rgba.as_chunks::<4>().0 {
             assert!(near(px[0], 255) && near(px[1], 255) && near(px[2], 255), "white -> {px:?}");
             assert_eq!(px[3], 255);
         }
 
         let black = [16u8, 128, 16, 128];
         yuyv_to_rgba(&black, 2, 1, 4, &mut rgba).unwrap();
-        for px in rgba.chunks_exact(4) {
+        for px in rgba.as_chunks::<4>().0 {
             assert!(near(px[0], 0) && near(px[1], 0) && near(px[2], 0), "black -> {px:?}");
             assert_eq!(px[3], 255);
         }

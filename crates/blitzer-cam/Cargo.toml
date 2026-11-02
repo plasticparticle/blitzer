@@ -3,6 +3,7 @@ name = "blitzer-cam"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
 description = "Webcam picture-in-picture overlay (wlr-layer-shell) for blitzer"
 
 [[bin]]

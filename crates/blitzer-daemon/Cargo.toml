@@ -3,6 +3,7 @@ name = "blitzer-daemon"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
 description = "D-Bus service org.omarchy.Blitzer: capture/record sessions, history, pins"
 
 [[bin]]

@@ -578,7 +578,7 @@ fn to_surface(pm: &tiny_skia::Pixmap) -> Option<cairo::ImageSurface> {
     }
     let stride = w as usize * 4;
     let mut data = vec![0u8; stride * h as usize];
-    for (dst, src) in data.chunks_exact_mut(4).zip(pm.data().chunks_exact(4)) {
+    for (dst, src) in data.as_chunks_mut::<4>().0.iter_mut().zip(pm.data().as_chunks::<4>().0) {
         if cfg!(target_endian = "little") {
             dst[0] = src[2];
             dst[1] = src[1];

@@ -255,7 +255,7 @@ impl Overlay {
         }
         // tiny-skia writes premultiplied RGBA; wl_shm ARGB8888 is little-endian
         // premultiplied BGRA. Swap R and B in place.
-        for px in canvas.chunks_exact_mut(4) {
+        for px in canvas.as_chunks_mut::<4>().0 {
             px.swap(0, 2);
         }
 
@@ -682,7 +682,7 @@ impl ProvidesRegistryState for Overlay {
 fn load_frozen(path: &std::path::Path, layout: Rect) -> Result<Frozen> {
     let img = ppm::read_p6(path).with_context(|| format!("read frozen frame {}", path.display()))?;
     let mut pixmap = tiny_skia::Pixmap::new(img.width, img.height).ok_or_else(|| anyhow!("frozen frame has zero size"))?;
-    for (dst, src) in pixmap.data_mut().chunks_exact_mut(4).zip(img.rgb.chunks_exact(3)) {
+    for (dst, src) in pixmap.data_mut().as_chunks_mut::<4>().0.iter_mut().zip(img.rgb.as_chunks::<3>().0) {
         dst[0] = src[0];
         dst[1] = src[1];
         dst[2] = src[2];

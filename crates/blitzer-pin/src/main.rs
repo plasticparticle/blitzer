@@ -221,7 +221,7 @@ impl Pin {
             }
         }
         // tiny-skia is premultiplied RGBA; wl_shm ARGB8888 is little-endian BGRA.
-        for px in canvas.chunks_exact_mut(4) {
+        for px in canvas.as_chunks_mut::<4>().0 {
             px.swap(0, 2);
         }
 

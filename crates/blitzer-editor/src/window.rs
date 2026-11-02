@@ -353,11 +353,10 @@ impl Ui {
                 ui.force_close.set(true);
                 ui.window.close();
             }
-            "save" => {
-                if ui.save() {
-                    ui.force_close.set(true);
-                    ui.window.close();
-                }
+            // Only close once the save actually succeeded; the toast explains why not.
+            "save" if ui.save() => {
+                ui.force_close.set(true);
+                ui.window.close();
             }
             _ => {}
         });

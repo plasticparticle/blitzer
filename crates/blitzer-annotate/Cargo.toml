@@ -3,6 +3,7 @@ name = "blitzer-annotate"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
 description = "Non-destructive annotation layer model and renderer for blitzer (.blitz)"
 
 [dependencies]

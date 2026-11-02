@@ -27,8 +27,9 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libgtk-4-dev libadwaita-1-dev libxkbcommon-dev libwayland-dev \
             libsqlite3-dev pkg-config
-      - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-features --all-targets
+      # Lint last, and with `!cancelled()` on every step below, so a lint
+      # failure cannot skip the tests. Nine clippy errors kept the whole suite
+      # from running in CI for two months without that being visible.
       - name: Unit and golden tests
         # Golden images are byte-exact; pin the font so text rendering is
         # reproducible regardless of the runner's font set.
@@ -44,16 +45,25 @@ jobs:
           path: crates/blitzer-annotate/tests/golden/actual/
           if-no-files-found: ignore
       - name: CLI integration (stubbed external tools)
+        if: ${{ !cancelled() }}
         run: |
           sudo apt-get install -y --no-install-recommends ffmpeg
           cargo build --workspace --all-features
           ./tests/cli-integration.sh
       - name: Editor startup (broadway, no display server)
+        if: ${{ !cancelled() }}
         run: |
           sudo apt-get install -y --no-install-recommends libgtk-4-bin
           ./tests/editor-smoke.sh
       - name: Installer (fake HOME, stubbed hyprctl/systemctl)
+        if: ${{ !cancelled() }}
         run: ./tests/install-test.sh
+      - name: Format
+        if: ${{ !cancelled() }}
+        run: cargo fmt --all --check
+      - name: Clippy
+        if: ${{ !cancelled() }}
+        run: cargo clippy --workspace --all-features --all-targets
 
   # D-Bus surface under a private session bus. No compositor needed.
   dbus:

@@ -3,6 +3,7 @@ name = "blitzer-overlay"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
 description = "Native wlr-layer-shell region selection overlay for blitzer"
 
 [[bin]]

@@ -16,7 +16,9 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/plasticparticle/blitzer"
-rust-version = "1.80"
+# The real floor, set by dependencies: image needs 1.88, zbus 1.87. It was
+# declared as 1.80 and inherited by nothing, so it neither held nor helped.
+rust-version = "1.88"
 
 [workspace.dependencies]
 anyhow = "1"

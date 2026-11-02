@@ -3,6 +3,7 @@ name = "blitzer"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
 description = "Screenshot, annotation and screen recording tool for Omarchy/Hyprland (Wayland)"
 
 [[bin]]
