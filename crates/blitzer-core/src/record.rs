@@ -139,9 +139,35 @@ fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
+/// Process state letter from a `/proc/<pid>/stat` line. The comm field is
+/// parenthesised and may itself contain spaces and parentheses, so the state
+/// is the first token after the *last* `)`.
+fn state_char(stat_line: &str) -> Option<char> {
+    stat_line.rsplit_once(')')?.1.split_whitespace().next()?.chars().next()
+}
+
+/// Whether the recorder is still running.
+///
+/// `kill(pid, 0)` alone is not enough: a child that has exited but not been
+/// waited for is a zombie, and still answers it. The daemon starts recorders
+/// in-process and never reaps them, so a recorder that died on its own kept
+/// the state file alive and latched the daemon at "recording" for good.
 pub fn pid_alive(pid: u32) -> bool {
-    // Signal 0 checks existence without sending anything.
-    unsafe { libc::kill(pid as i32, 0) == 0 }
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")).ok().as_deref().and_then(state_char) {
+        Some('Z') | Some('X') => false,
+        Some(_) => true,
+        // No procfs: fall back to the signal probe.
+        None => unsafe { libc::kill(pid as i32, 0) == 0 },
+    }
+}
+
+/// Best-effort reap, so our own dead children stop lingering as zombies.
+/// Fails harmlessly (ECHILD) when the pid is not ours.
+fn reap(pid: u32) {
+    unsafe {
+        let mut status = 0;
+        libc::waitpid(pid as i32, &mut status, libc::WNOHANG);
+    }
 }
 
 /// Loads the state, discarding it if the recorder died.
@@ -151,15 +177,58 @@ pub fn load_state() -> Option<RecordingState> {
     if pid_alive(st.pid) {
         Some(st)
     } else {
+        reap(st.pid);
+        // The overlay outlives its recorder otherwise, with nothing left that
+        // knows how to close it.
+        if let Some(cam) = st.webcam_pid {
+            stop_webcam_overlay(cam);
+        }
         let _ = std::fs::remove_file(state_file());
         None
+    }
+}
+
+/// Advisory lock over the recording state, held across check, spawn and
+/// claim. Without it two presses of a toggle binding inside the start window
+/// both saw "idle" and spawned a recorder, and because the output file does
+/// not exist yet both picked the same timestamped name. Released when the
+/// file closes, so it cannot go stale.
+struct StateLock {
+    /// Holding the file open holds the lock; dropping it releases.
+    _file: std::fs::File,
+}
+
+impl StateLock {
+    fn acquire() -> Result<StateLock> {
+        paths::ensure_dir(&paths::runtime_dir())?;
+        Self::at(&paths::runtime_dir().join("recording.lock"))
+    }
+
+    /// Locks an explicit path. Separate from [`StateLock::acquire`] so tests
+    /// need not repoint XDG_RUNTIME_DIR, which every thread shares.
+    fn at(path: &Path) -> Result<StateLock> {
+        let f = std::fs::OpenOptions::new().create(true).read(true).write(true).truncate(false).open(path).map_err(|e| Error::io(path, e))?;
+        let rc = unsafe { libc::flock(std::os::unix::io::AsRawFd::as_raw_fd(&f), libc::LOCK_EX) };
+        if rc != 0 {
+            return Err(Error::io(path, std::io::Error::last_os_error()));
+        }
+        Ok(StateLock { _file: f })
     }
 }
 
 fn save_state(st: &RecordingState) -> Result<()> {
     paths::ensure_dir(&paths::runtime_dir())?;
     let f = state_file();
-    std::fs::write(&f, serde_json::to_vec_pretty(st)?).map_err(|e| Error::io(&f, e))
+    // Write and rename, so a reader never sees a half-written state.
+    let tmp = f.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(st)?).map_err(|e| Error::io(&tmp, e))?;
+    std::fs::rename(&tmp, &f).map_err(|e| Error::io(&f, e))
+}
+
+/// Closes the picture-in-picture overlay belonging to a recording.
+fn stop_webcam_overlay(pid: u32) {
+    unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+    reap(pid);
 }
 
 fn clear_state() {
@@ -346,6 +415,9 @@ pub fn status() -> Status {
 
 /// Starts a recording. Selection happens here (region overlay or hyprctl).
 pub fn start(cfg: &Config, plan: &RecordPlan) -> Result<RecordingState> {
+    // Held until the state file names our recorder, so a second start cannot
+    // slip between the check and the claim.
+    let lock = StateLock::acquire()?;
     if let Some(st) = load_state() {
         return Err(Error::AlreadyRecording(st.final_path));
     }
@@ -405,19 +477,8 @@ pub fn start(cfg: &Config, plan: &RecordPlan) -> Result<RecordingState> {
         cmd.spawn()
             .map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { Error::ToolMissing { tool: argv[0].clone(), hint: None } } else { Error::Other(anyhow::anyhow!("spawn recorder: {e}")) })?;
     let pid = child.id();
-    // Like Omarchy: wait until the recorder created the file (or died).
-    let t0 = Instant::now();
-    while pid_alive(pid) && !plan.path.exists() && t0.elapsed() < Duration::from_secs(10) {
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    if !pid_alive(pid) {
-        let stderr = std::fs::read_to_string(paths::runtime_dir().join("recorder.log")).unwrap_or_default();
-        return Err(Error::ToolFailed { tool: argv[0].clone(), status: -1, stderr: stderr.trim().to_string() });
-    }
 
-    let webcam_pid = if plan.request.webcam { start_webcam_overlay(cfg, &monitors) } else { None };
-
-    let st = RecordingState {
+    let mut st = RecordingState {
         pid,
         backend: plan.backend,
         path: plan.path.clone(),
@@ -430,11 +491,36 @@ pub fn start(cfg: &Config, plan: &RecordPlan) -> Result<RecordingState> {
         mode: plan.request.mode,
         geometry,
         monitor,
-        webcam_pid,
+        webcam_pid: None,
         audio: plan.request.audio,
         waybar_signal: cfg.record.waybar_signal,
     };
-    save_state(&st)?;
+    // Claim the slot before the wait below, so the lock is held for
+    // milliseconds rather than for the recorder's whole start-up.
+    if let Err(e) = save_state(&st) {
+        // Otherwise the recorder runs on with nothing recording its pid.
+        unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+        reap(pid);
+        return Err(e);
+    }
+    drop(lock);
+
+    // Like Omarchy: wait until the recorder created the file (or died).
+    let t0 = Instant::now();
+    while pid_alive(pid) && !plan.path.exists() && t0.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    if !pid_alive(pid) {
+        reap(pid);
+        clear_state();
+        let stderr = std::fs::read_to_string(paths::runtime_dir().join("recorder.log")).unwrap_or_default();
+        return Err(Error::ToolFailed { tool: argv[0].clone(), status: -1, stderr: stderr.trim().to_string() });
+    }
+
+    if plan.request.webcam {
+        st.webcam_pid = start_webcam_overlay(cfg, &monitors);
+        save_state(&st)?;
+    }
     signal_waybar(cfg.record.waybar_signal);
     if plan.request.notify {
         crate::notify::notify("Recording", Some(&format!("{} · stop with the same shortcut", plan.backend.binary())), None);
@@ -459,7 +545,7 @@ pub fn stop(cfg: &Config) -> Result<RecordingState> {
         unsafe { libc::kill(st.pid as i32, libc::SIGTERM) };
     }
     if let Some(wp) = st.webcam_pid {
-        unsafe { libc::kill(wp as i32, libc::SIGTERM) };
+        stop_webcam_overlay(wp);
     }
     clear_state();
     signal_waybar(st.waybar_signal);
@@ -612,6 +698,46 @@ pub fn to_gif(input: &Path, output: &Path, fps: u32, max_width: u32) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn state_char_survives_a_comm_with_spaces_and_parens() {
+        assert_eq!(state_char("1234 (gpu-screen-recorder) S 1 1234"), Some('S'));
+        assert_eq!(state_char("1234 (weird (prog) name) Z 1 1234"), Some('Z'));
+        assert_eq!(state_char("1234 (x) R 1"), Some('R'));
+        assert_eq!(state_char("garbage"), None);
+    }
+
+    /// A zombie answers `kill(pid, 0)`, which is how a recorder that died on
+    /// its own used to keep the daemon pinned at "recording".
+    #[test]
+    fn a_zombie_does_not_count_as_alive() {
+        let mut child = Command::new("true").spawn().expect("spawn true");
+        let pid = child.id();
+        // Wait for it to exit without reaping, so it is a zombie.
+        for _ in 0..200 {
+            if std::fs::read_to_string(format!("/proc/{pid}/stat")).ok().as_deref().and_then(state_char) == Some('Z') {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(unsafe { libc::kill(pid as i32, 0) }, 0, "the signal probe still finds a zombie");
+        assert!(!pid_alive(pid), "pid_alive must not");
+        let _ = child.wait();
+        assert!(pid_alive(std::process::id()), "our own process is alive");
+    }
+
+    #[test]
+    fn the_state_lock_is_exclusive() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("recording.lock");
+        let held = StateLock::at(&path).expect("first lock");
+        // Exclusivity only means anything across processes, so ask one.
+        let acquirable = || Command::new("flock").args(["-n".as_ref(), path.as_os_str(), "-c".as_ref(), "true".as_ref()]).status().ok().map(|s| s.success());
+        assert_eq!(acquirable(), Some(false), "a second process took the lock while it was held");
+        drop(held);
+        assert_eq!(acquirable(), Some(true), "the lock was not released on drop");
+        let _again = StateLock::at(&path).expect("re-acquire");
+    }
     #[test]
     fn gsr_argv_region_and_audio() {
         let cfg = Config::default();
