@@ -20,11 +20,27 @@ blitzer-editor <FILE.png | FILE.blitz> [--export OUT.png] [--compat]
 | File | Contents |
 |---|---|
 | `src/main.rs` | clap args, headless export, `adw::Application` bootstrap |
-| `src/state.rs` | `EditorState`: document, source pixmap, undo/redo snapshots (cap 100), selection, tool/colour/width, cached preview, save/export/clipboard |
+| `src/state.rs` | `EditorState`: document, source pixmap, undo/redo snapshots (cap 100), selection, what a press does per tool, panel target and coalesced edits, cached preview, save/export/clipboard |
+| `src/templates.rs` | Per-tool template layers (every style field of the next shape), line styles, persistence to `$XDG_DATA_HOME/blitzer/editor-tools.json` |
+| `src/panel.rs` | Tool settings sidebar: edits the selected layer, or the active tool's template when nothing is selected |
 | `src/canvas.rs` | `gtk::DrawingArea` draw function (cairo), zoom/fit, `GestureDrag`/`GestureClick`/scroll controllers, tool state machine, text popover |
-| `src/window.rs` | Header bar (tools, swatches, stroke width, undo/redo, menu), actions, key controller, discard dialog, theme CSS |
+| `src/window.rs` | Header bar (tools, panel toggle, undo/redo, menu), split view with the sidebar, actions, key controller, discard dialog, theme CSS |
+| `resources/icons/` + `build.rs` | Symbolic tool icons compiled into a gresource bundle (needs `glib-compile-resources` at build time), so they do not depend on the icon theme |
 
-Keys: `V A L R E P H T S B X F O C` select tools; `Ctrl+S` save,
+## Tool settings
+
+The sidebar (`F9` or the header toggle) shows the settings of the selected
+layer, or of the next shape when nothing is selected. Editing a selected layer
+also updates its tool's template, so the next shape looks the same. Outline
+and drop shadow are layer-level (`outline`, `shadow` in `.blitz`) and rendered
+from the shape's silhouette, so they look the same on arrows, shapes, text and
+steps. Consecutive edits to one field form a single undo step.
+
+Text: pressing on existing text with the Text tool drags it; clicking it
+without dragging edits it (emptying it deletes the layer). With the Select
+tool, double-click edits. `Ctrl+Enter` confirms the text popover.
+
+Keys: `V A L R E P H T S B X F O C` select tools; `F9` toggles the settings panel; `Ctrl+S` save,
 `Ctrl+E` export, `Ctrl+C` copy flattened PNG, `Ctrl+Z`/`Ctrl+Shift+Z`/`Ctrl+Y`
 undo/redo, `Ctrl+0` reset zoom, `Ctrl+scroll` / `Ctrl+±` zoom, `Delete`
 delete layer, `Enter` export + copy + close, `Escape` close (asks when dirty).
@@ -34,25 +50,19 @@ menu shows the shortcuts in its labels rather than through `gtk_application_set_
 
 ## Verified
 
-- `cargo build -p blitzer-editor` succeeds with no warnings against
-  gtk4-rs 0.9 (GTK 4.14) and libadwaita-rs 0.7 (libadwaita 1.5).
-- `cargo test -p blitzer-editor` (pure helpers: contrast colour, export path,
-  tool keys).
-- Headless `--export` path only uses `blitzer-annotate` and has no GTK
-  dependency at runtime.
+- `cargo test -p blitzer-editor`: templates (placement, persistence merge,
+  line styles) and state (text tool moves existing text, panel edits hit the
+  layer or the template with one undo step per field, step numbering).
+- `tests/editor-smoke.sh`: the window constructs under broadway and the canvas
+  paints the image.
+- On Hyprland (Omarchy, 2026-09-14): the canvas paints, the bundled icons load,
+  the sidebar renders for the Arrow, Text, Rectangle and Blur tools, and a
+  `.blitz` with outlined and shadowed layers renders as the golden tests
+  expect.
 
-## Untested (no display in the build environment)
+## Untested
 
-Nothing below has been run against a compositor; it is compile-checked only.
-
-- Window layout, icon availability (tools fall back to letter labels when the
-  icon theme lacks the candidate name), CSS on the swatches and the canvas.
-- Gesture behaviour: drag thresholds, translate-on-drag for the Select tool,
-  Ctrl+scroll zoom ordering relative to the `ScrolledWindow`'s own scroll
-  handling, initial fit-to-window (computed from the first `resize` of the
-  drawing area and applied from an idle callback).
-- Text popover (parented to the drawing area, unparented from an idle callback
-  after `closed`), `adw::MessageDialog` discard dialog, `adw::AboutWindow`.
-- Clipboard/notification side effects (`wl-copy`, `notify-send`) and the
-  history DB update on save.
-- Overwrite export mode's rename of the original to `<stem>.source.png`.
+Pointer interaction has not been driven by a test: dragging and editing text,
+the panel's switches, colour and font dialogs, drag thresholds, Ctrl+scroll
+zoom, the discard dialog, clipboard/notification side effects and the history
+DB update on save.

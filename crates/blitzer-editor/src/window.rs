@@ -1,5 +1,6 @@
-//! Window construction: header bar (tools, colours, stroke width, undo/redo,
-//! menu), the scrolled canvas, keyboard shortcuts, dialogs and toasts.
+//! Window construction: header bar (tools, undo/redo, panel toggle, menu),
+//! the scrolled canvas with the tool settings sidebar, keyboard shortcuts,
+//! dialogs and toasts.
 
 use crate::canvas::{self, View};
 use crate::state::{EditorState, Tool};
@@ -8,8 +9,11 @@ use blitzer_annotate::Color;
 use gtk::{gdk, gio, glib};
 use gtk4 as gtk;
 use libadwaita as adw;
-use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::cell::{Cell, OnceCell, RefCell};
+use std::rc::{Rc, Weak};
+
+/// gresource prefix of the bundled icons (`resources/icons`, see build.rs).
+const ICON_RESOURCE_PATH: &str = "/org/omarchy/Blitzer/Editor/icons";
 
 /// Everything the closures need, shared by reference count.
 pub struct Ui {
@@ -20,8 +24,12 @@ pub struct Ui {
     pub scroller: gtk::ScrolledWindow,
     pub area: gtk::DrawingArea,
     pub tool_buttons: Vec<(Tool, gtk::ToggleButton)>,
-    pub swatches: Vec<(Color, gtk::Button)>,
-    pub stroke_spin: gtk::SpinButton,
+    /// Palette offered as swatches in the settings panel.
+    pub swatch_colors: Vec<Color>,
+    /// Settings sidebar content, rebuilt by `panel::sync`.
+    pub panel: gtk::Box,
+    /// Identity of what the panel currently shows.
+    pub panel_key: RefCell<String>,
     pub undo_btn: gtk::Button,
     pub redo_btn: gtk::Button,
     pub view: RefCell<View>,
@@ -32,6 +40,8 @@ pub struct Ui {
     pub syncing: Cell<bool>,
     /// The user chose to discard changes; the next close request proceeds.
     pub force_close: Cell<bool>,
+    /// Weak self-reference, so `&Ui` methods can hand an `Rc` to the panel.
+    me: OnceCell<Weak<Ui>>,
 }
 
 /// Builds and presents the editor window. Every signal handler holds only a
@@ -54,10 +64,14 @@ pub fn build(app: &adw::Application, state: EditorState, source_changed: bool) -
     tools_box.add_css_class("linked");
     tools_box.add_css_class("blitzer-tools");
     let icons = gdk::Display::default().map(|d| gtk::IconTheme::for_display(&d));
+    if let Some(theme) = &icons {
+        theme.add_resource_path(ICON_RESOURCE_PATH);
+    }
+    let has_icon = |name: &str| icons.as_ref().map(|t| t.has_icon(name)).unwrap_or(false);
     let mut tool_buttons = Vec::new();
     let mut group: Option<gtk::ToggleButton> = None;
     for tool in Tool::ALL {
-        let icon = tool.icon().filter(|name| icons.as_ref().map(|t| t.has_icon(name)).unwrap_or(false));
+        let icon = Some(tool.icon()).filter(|name| has_icon(name));
         let btn = match icon {
             Some(name) => {
                 let b = gtk::ToggleButton::new();
@@ -77,7 +91,7 @@ pub fn build(app: &adw::Application, state: EditorState, source_changed: bool) -
     }
     header.pack_start(&tools_box);
 
-    // ----- right: menu, undo/redo, stroke, colours ---------------------
+    // ----- right: menu, panel toggle, undo/redo ------------------------
     let menu_btn = gtk::MenuButton::new();
     menu_btn.set_icon_name("open-menu-symbolic");
     menu_btn.set_menu_model(Some(&build_menu()));
@@ -94,26 +108,19 @@ pub fn build(app: &adw::Application, state: EditorState, source_changed: bool) -
     history_box.append(&redo_btn);
     header.pack_end(&history_box);
 
-    let stroke_spin = gtk::SpinButton::with_range(1.0, 40.0, 1.0);
-    stroke_spin.set_digits(0);
-    stroke_spin.set_tooltip_text(Some("Stroke width"));
-    stroke_spin.set_value(state.borrow().stroke_width as f64);
-    header.pack_end(&stroke_spin);
-
-    let swatch_box = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-    swatch_box.add_css_class("blitzer-swatches");
-    let mut swatches = Vec::new();
-    let mut swatch_css = String::new();
-    for (i, color) in state.borrow().swatches().into_iter().enumerate() {
-        let b = gtk::Button::new();
-        b.set_css_classes(&["circular", "blitzer-swatch", &format!("blitzer-swatch-{i}")]);
-        b.set_tooltip_text(Some(&color.to_hex()));
-        b.set_valign(gtk::Align::Center);
-        swatch_css.push_str(&format!(".blitzer-swatch-{i} {{ background-color: {}; }}\n", color.to_hex()));
-        swatch_box.append(&b);
-        swatches.push((color, b));
+    let panel_btn = gtk::ToggleButton::new();
+    if has_icon("blitzer-sidebar-symbolic") {
+        panel_btn.set_icon_name("blitzer-sidebar-symbolic");
+    } else {
+        panel_btn.set_label("Settings");
     }
-    header.pack_end(&swatch_box);
+    panel_btn.set_tooltip_text(Some("Tool settings (F9)"));
+    panel_btn.set_active(true);
+    header.pack_end(&panel_btn);
+
+    // Swatch colours are static CSS classes the panel's buttons reuse.
+    let swatch_colors = state.borrow().swatches();
+    let swatch_css: String = swatch_colors.iter().enumerate().map(|(i, c)| format!(".blitzer-swatch-{i} {{ background-color: {}; }}\n", c.to_hex())).collect();
     if !swatch_css.is_empty() {
         add_css(&swatch_css);
     }
@@ -128,8 +135,26 @@ pub fn build(app: &adw::Application, state: EditorState, source_changed: bool) -
     scroller.set_vexpand(true);
     scroller.set_child(Some(&area));
 
+    let panel = gtk::Box::new(gtk::Orientation::Vertical, 18);
+    panel.set_margin_top(12);
+    panel.set_margin_bottom(12);
+    panel.set_margin_start(12);
+    panel.set_margin_end(12);
+    let panel_scroller = gtk::ScrolledWindow::new();
+    panel_scroller.set_hscrollbar_policy(gtk::PolicyType::Never);
+    panel_scroller.set_child(Some(&panel));
+    panel_scroller.add_css_class("blitzer-panel");
+
+    let split = adw::OverlaySplitView::new();
+    split.set_content(Some(&scroller));
+    split.set_sidebar(Some(&panel_scroller));
+    split.set_sidebar_position(gtk::PackType::End);
+    split.set_min_sidebar_width(280.0);
+    split.set_max_sidebar_width(340.0);
+    split.bind_property("show-sidebar", &panel_btn, "active").bidirectional().sync_create().build();
+
     let toasts = adw::ToastOverlay::new();
-    toasts.set_child(Some(&scroller));
+    toasts.set_child(Some(&split));
 
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header);
@@ -144,15 +169,18 @@ pub fn build(app: &adw::Application, state: EditorState, source_changed: bool) -
         scroller,
         area,
         tool_buttons,
-        swatches,
-        stroke_spin,
+        swatch_colors,
+        panel,
+        panel_key: RefCell::new(String::new()),
         undo_btn,
         redo_btn,
         view: RefCell::new(View::default()),
         popover_open: Cell::new(false),
         syncing: Cell::new(false),
         force_close: Cell::new(false),
+        me: OnceCell::new(),
     });
+    let _ = ui.me.set(Rc::downgrade(&ui));
 
     canvas::install(&ui);
     connect_header(&ui);
@@ -185,19 +213,17 @@ impl Ui {
                     btn.set_active(true);
                 }
             }
-            for (color, btn) in &self.swatches {
-                if *color == st.color {
-                    btn.add_css_class("blitzer-swatch-active");
-                } else {
-                    btn.remove_css_class("blitzer-swatch-active");
-                }
-            }
-            if (self.stroke_spin.value() - st.stroke_width as f64).abs() > 0.01 {
-                self.stroke_spin.set_value(st.stroke_width as f64);
-            }
         }
         self.syncing.set(false);
+        self.sync_panel(false);
         self.area.queue_draw();
+    }
+
+    /// Rebuilds the settings panel if its target changed (or always, `force`).
+    pub fn sync_panel(&self, force: bool) {
+        if let Some(ui) = self.me.get().and_then(Weak::upgrade) {
+            crate::panel::sync(&ui, force);
+        }
     }
 
     pub fn toast(&self, msg: &str) {
@@ -221,6 +247,7 @@ impl Ui {
         let done = self.state.borrow_mut().undo();
         if done {
             self.refresh();
+            self.sync_panel(true);
         }
     }
 
@@ -228,6 +255,7 @@ impl Ui {
         let done = self.state.borrow_mut().redo();
         if done {
             self.refresh();
+            self.sync_panel(true);
         }
     }
 
@@ -364,25 +392,6 @@ fn connect_header(ui: &Rc<Ui>) {
             }
         });
     }
-    for (color, btn) in &ui.swatches {
-        let weak = Rc::downgrade(ui);
-        let color = *color;
-        btn.connect_clicked(move |_| {
-            let Some(ui) = weak.upgrade() else { return };
-            ui.state.borrow_mut().set_color(color);
-            ui.refresh();
-            ui.area.grab_focus();
-        });
-    }
-    let weak = Rc::downgrade(ui);
-    ui.stroke_spin.connect_value_changed(move |spin| {
-        let Some(ui) = weak.upgrade() else { return };
-        if ui.syncing.get() {
-            return;
-        }
-        ui.state.borrow_mut().set_stroke_width(spin.value() as f32);
-        ui.refresh();
-    });
     let weak = Rc::downgrade(ui);
     ui.undo_btn.connect_clicked(move |_| {
         if let Some(ui) = weak.upgrade() {
@@ -511,6 +520,12 @@ fn connect_keys(ui: &Rc<Ui>) {
                 ui.request_close();
                 glib::Propagation::Stop
             }
+            gdk::Key::F9 => {
+                if let Some(split) = ui.scroller.ancestor(adw::OverlaySplitView::static_type()).and_downcast::<adw::OverlaySplitView>() {
+                    split.set_show_sidebar(!split.shows_sidebar());
+                }
+                glib::Propagation::Stop
+            }
             gdk::Key::Delete | gdk::Key::BackSpace => {
                 ui.delete_selected();
                 glib::Propagation::Stop
@@ -553,6 +568,7 @@ fn apply_theme(state: &EditorState) {
 .blitzer-swatch { min-width: 14px; min-height: 14px; padding: 5px; border: 1px solid alpha(@blitzer_fg, 0.35); }
 .blitzer-swatch-active { box-shadow: 0 0 0 2px @blitzer_accent; }
 .blitzer-text-entry { padding: 6px; }
+.blitzer-panel { background-color: @blitzer_bg; }
 ",
     );
     add_css(&css);

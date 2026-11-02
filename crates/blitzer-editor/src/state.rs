@@ -2,8 +2,9 @@
 //! the current tool settings. Toolkit-free; shared with GTK closures through
 //! `Rc<RefCell<EditorState>>`.
 
+use crate::templates::{Geometry, Templates};
 use anyhow::{anyhow, Context, Result};
-use blitzer_annotate::{render, Color, Document, Font, RectF, RenderOptions, SampleMode, Shape, Stroke, TextBox};
+use blitzer_annotate::{render, Color, Document, Layer, RectF, RenderOptions, Shape};
 use blitzer_core::config::Config;
 use blitzer_core::theme::Palette;
 use std::path::{Path, PathBuf};
@@ -12,7 +13,7 @@ use tiny_skia::Pixmap;
 /// Maximum number of undo snapshots kept.
 const UNDO_CAP: usize = 100;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Tool {
     Select,
     Arrow,
@@ -91,25 +92,45 @@ impl Tool {
         self.key().to_ascii_uppercase().to_string()
     }
 
-    /// Candidate Adwaita icon name; the window checks the icon theme and falls
-    /// back to [`Tool::short`] when it is missing.
-    pub fn icon(self) -> Option<&'static str> {
+    /// Icon name. The icons ship inside the binary (`resources/icons`) so they
+    /// look the same under every icon theme; the window still falls back to
+    /// [`Tool::short`] if one fails to resolve.
+    pub fn icon(self) -> &'static str {
         match self {
-            Tool::Select => Some("input-mouse-symbolic"),
-            Tool::Arrow => Some("go-next-symbolic"),
-            Tool::Line => None,
-            Tool::Rect => Some("checkbox-symbolic"),
-            Tool::Ellipse => Some("radio-symbolic"),
-            Tool::Freehand => Some("document-edit-symbolic"),
-            Tool::Highlighter => None,
-            Tool::Text => Some("insert-text-symbolic"),
-            Tool::Step => Some("view-list-ordered-symbolic"),
-            Tool::Blur => Some("weather-fog-symbolic"),
-            Tool::Pixelate => Some("view-app-grid-symbolic"),
-            Tool::FillRemove => Some("edit-clear-symbolic"),
-            Tool::Spotlight => Some("display-brightness-symbolic"),
-            Tool::Crop => Some("image-crop-symbolic"),
+            Tool::Select => "blitzer-select-symbolic",
+            Tool::Arrow => "blitzer-arrow-symbolic",
+            Tool::Line => "blitzer-line-symbolic",
+            Tool::Rect => "blitzer-rect-symbolic",
+            Tool::Ellipse => "blitzer-ellipse-symbolic",
+            Tool::Freehand => "blitzer-freehand-symbolic",
+            Tool::Highlighter => "blitzer-highlighter-symbolic",
+            Tool::Text => "blitzer-text-symbolic",
+            Tool::Step => "blitzer-step-symbolic",
+            Tool::Blur => "blitzer-blur-symbolic",
+            Tool::Pixelate => "blitzer-pixelate-symbolic",
+            Tool::FillRemove => "blitzer-fill-remove-symbolic",
+            Tool::Spotlight => "blitzer-spotlight-symbolic",
+            Tool::Crop => "blitzer-crop-symbolic",
         }
+    }
+
+    /// The tool that draws `shape`, whose template its settings belong to.
+    pub fn for_shape(shape: &Shape) -> Option<Tool> {
+        Some(match shape {
+            Shape::Arrow { .. } => Tool::Arrow,
+            Shape::Line { .. } => Tool::Line,
+            Shape::Rect { .. } => Tool::Rect,
+            Shape::Ellipse { .. } => Tool::Ellipse,
+            Shape::Freehand { .. } => Tool::Freehand,
+            Shape::Highlighter { .. } => Tool::Highlighter,
+            Shape::Text { .. } => Tool::Text,
+            Shape::Step { .. } => Tool::Step,
+            Shape::Blur { .. } => Tool::Blur,
+            Shape::Pixelate { .. } => Tool::Pixelate,
+            Shape::FillRemove { .. } => Tool::FillRemove,
+            Shape::Spotlight { .. } => Tool::Spotlight,
+            Shape::Callout { .. } | Shape::Image { .. } => return None,
+        })
     }
 
     pub fn from_key(c: char) -> Option<Tool> {
@@ -173,6 +194,26 @@ pub fn open_document(file: &Path) -> Result<Opened> {
     Ok(Opened { doc, blitz_path, source_png, source_matches })
 }
 
+/// What the settings panel edits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    /// A placed layer (edits are undoable and also update its tool's template).
+    Layer(String),
+    /// The template for the next shape of a tool.
+    Template(Tool),
+}
+
+/// What a primary-button press on the canvas starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Press {
+    /// Drag the layer with this id (now selected).
+    Move(String),
+    /// The tool draws: a drag for shape tools, a click for Text and Step.
+    Draw,
+    /// Nothing under the pointer for the Select tool.
+    Nothing,
+}
+
 /// Everything the window and the canvas share.
 pub struct EditorState {
     pub doc: Document,
@@ -184,8 +225,9 @@ pub struct EditorState {
     /// `--compat`: export always overwrites, Enter is the quick flow.
     pub compat: bool,
     pub tool: Tool,
-    pub color: Color,
-    pub stroke_width: f32,
+    pub templates: Templates,
+    /// Templates changed since they were last written to disk.
+    pub templates_dirty: bool,
     /// Id of the selected layer.
     pub selected: Option<String>,
     pub dirty: bool,
@@ -199,6 +241,9 @@ pub struct EditorState {
     undo: Vec<Document>,
     redo: Vec<Document>,
     preview_cache: Option<Pixmap>,
+    /// Layer and field of the last panel edit: consecutive edits to the same
+    /// field (a spin button being scrolled) share one undo step.
+    coalesce: Option<(String, &'static str)>,
 }
 
 impl EditorState {
@@ -206,6 +251,10 @@ impl EditorState {
         let source = Pixmap::load_png(&opened.source_png).map_err(|e| anyhow!("cannot decode {}: {e}", opened.source_png.display()))?;
         let color = config.editor.colors.iter().find_map(|s| palette.resolve(s)).map(core_color).unwrap_or(Color::rgb(0xff, 0x55, 0x55));
         let stroke_width = config.editor.stroke_width.clamp(1.0, 40.0);
+        let mut templates = Templates::defaults(color, stroke_width, &config.editor.font_family, config.editor.font_size);
+        if let Ok(saved) = std::fs::read_to_string(Templates::path()) {
+            templates.merge_saved(&saved);
+        }
         Ok(EditorState {
             doc: opened.doc,
             source,
@@ -215,8 +264,8 @@ impl EditorState {
             palette,
             compat,
             tool: Tool::Arrow,
-            color,
-            stroke_width,
+            templates,
+            templates_dirty: false,
             selected: None,
             dirty: false,
             zoom: 1.0,
@@ -225,6 +274,7 @@ impl EditorState {
             undo: Vec::new(),
             redo: Vec::new(),
             preview_cache: None,
+            coalesce: None,
         })
     }
 
@@ -277,6 +327,7 @@ impl EditorState {
 
     /// Snapshot the document before a mutation.
     pub fn begin_change(&mut self) {
+        self.coalesce = None;
         self.undo.push(self.doc.clone());
         if self.undo.len() > UNDO_CAP {
             self.undo.remove(0);
@@ -310,6 +361,7 @@ impl EditorState {
     }
 
     fn after_history_step(&mut self) {
+        self.coalesce = None;
         self.dirty = true;
         if let Some(id) = &self.selected {
             if self.doc.get(id).is_none() {
@@ -327,8 +379,47 @@ impl EditorState {
 
     /// Hit-tests and updates the selection. Returns whether a layer is selected.
     pub fn select_at(&mut self, x: f32, y: f32) -> bool {
-        self.selected = self.doc.hit_test(x, y).map(|l| l.id.clone());
+        self.select(self.doc.hit_test(x, y).map(|l| l.id.clone()));
         self.selected.is_some()
+    }
+
+    pub fn select(&mut self, id: Option<String>) {
+        if id != self.selected {
+            self.coalesce = None;
+        }
+        self.selected = id;
+    }
+
+    /// Topmost visible, unlocked layer under the point that `keep` accepts.
+    pub fn hit_where(&self, x: f32, y: f32, keep: impl Fn(&Shape) -> bool) -> Option<String> {
+        self.doc.known_layers().rev().find(|l| l.visible && !l.locked && keep(&l.shape) && l.bounds().inflate(6.0).contains(x, y)).map(|l| l.id.clone())
+    }
+
+    /// Decides what a press at (x, y) does with the current tool. Select
+    /// moves whatever it hits; Text and Step move an existing text / step
+    /// under the pointer instead of placing a new one, so placed text can be
+    /// dragged without switching tools.
+    pub fn press(&mut self, x: f32, y: f32) -> Press {
+        let own_kind = |tool: Tool| move |shape: &Shape| Tool::for_shape(shape) == Some(tool);
+        match self.tool {
+            Tool::Select => match self.select_at(x, y) {
+                true => Press::Move(self.selected.clone().expect("selected above")),
+                false => Press::Nothing,
+            },
+            Tool::Text | Tool::Step => match self.hit_where(x, y, own_kind(self.tool)) {
+                Some(id) => {
+                    self.select(Some(id.clone()));
+                    Press::Move(id)
+                }
+                None => Press::Draw,
+            },
+            _ => Press::Draw,
+        }
+    }
+
+    /// Text layer under the point, for click-to-edit.
+    pub fn text_at(&self, x: f32, y: f32) -> Option<String> {
+        self.hit_where(x, y, |s| matches!(s, Shape::Text { .. }))
     }
 
     pub fn translate_selected(&mut self, dx: f32, dy: f32) {
@@ -340,10 +431,34 @@ impl EditorState {
         }
     }
 
-    pub fn push_shape(&mut self, shape: Shape) {
+    /// A new layer for `tool` at `geometry`, styled from its template.
+    pub fn place(&self, tool: Tool, geometry: Geometry) -> Option<Layer> {
+        let mut layer = self.templates.build(tool, geometry)?;
+        if let Shape::Step { n, .. } = &mut layer.shape {
+            *n = self.doc.next_step();
+        }
+        Some(layer)
+    }
+
+    pub fn push_layer(&mut self, layer: Layer) {
         self.begin_change();
-        let id = self.doc.push(shape);
-        self.selected = Some(id);
+        let id = self.doc.push_layer(layer);
+        self.select(Some(id));
+    }
+
+    /// Replaces a text layer's string; an empty string deletes the layer.
+    pub fn set_text(&mut self, id: &str, text: String) {
+        let Some(Shape::Text { text: current, .. }) = self.doc.get(id).map(|l| &l.shape) else { return };
+        if *current == text {
+            return;
+        }
+        self.begin_change();
+        if text.trim().is_empty() {
+            self.doc.remove(id);
+            self.select(None);
+        } else if let Some(Layer { shape: Shape::Text { text: t, .. }, .. }) = self.doc.get_mut(id) {
+            *t = text;
+        }
     }
 
     pub fn set_crop(&mut self, crop: Option<RectF>) {
@@ -365,84 +480,68 @@ impl EditorState {
         self.begin_change();
         self.doc.layers.clear();
         self.doc.canvas.crop = None;
-        self.selected = None;
+        self.select(None);
     }
 
-    /// Current colour for new shapes; also recolours the selected layer.
-    pub fn set_color(&mut self, c: Color) {
-        self.color = c;
-        if let Some(id) = self.selected.clone() {
-            let changed = self.doc.get(&id).map(|l| layer_color(&l.shape) != Some(c)).unwrap_or(false);
-            if changed {
-                self.begin_change();
-                if let Some(layer) = self.doc.get_mut(&id) {
-                    apply_color(&mut layer.shape, c);
-                }
-            }
+    // ----- settings panel ----------------------------------------------
+
+    /// The selected layer if there is one, else the current tool's template.
+    pub fn target(&self) -> Option<Target> {
+        match &self.selected {
+            Some(id) if self.doc.get(id).is_some() => Some(Target::Layer(id.clone())),
+            _ => self.templates.get(self.tool).map(|_| Target::Template(self.tool)),
         }
     }
 
-    /// Current stroke width for new shapes; also restrokes the selected layer.
-    pub fn set_stroke_width(&mut self, w: f32) {
-        let w = w.clamp(1.0, 40.0);
-        self.stroke_width = w;
-        if let Some(id) = self.selected.clone() {
-            let changed = self.doc.get(&id).map(|l| layer_width(&l.shape).map(|cur| (cur - w).abs() > 0.01).unwrap_or(false)).unwrap_or(false);
-            if changed {
-                self.begin_change();
-                if let Some(layer) = self.doc.get_mut(&id) {
-                    apply_width(&mut layer.shape, w);
-                }
-            }
+    pub fn target_layer(&self) -> Option<&Layer> {
+        match self.target()? {
+            Target::Layer(id) => self.doc.get(&id),
+            Target::Template(tool) => self.templates.get(tool),
         }
     }
 
-    pub fn stroke(&self) -> Stroke {
-        Stroke::new(self.color, self.stroke_width)
+    /// Applies a panel edit to the target. On a placed layer the edit is
+    /// undoable (coalesced per field) and also updates that tool's template,
+    /// so the next shape keeps the look the user just chose.
+    pub fn edit(&mut self, field: &'static str, apply: impl Fn(&mut Layer)) {
+        match self.target() {
+            Some(Target::Layer(id)) => {
+                if self.coalesce.as_ref() != Some(&(id.clone(), field)) {
+                    self.begin_change();
+                    self.coalesce = Some((id.clone(), field));
+                }
+                let Some(layer) = self.doc.get_mut(&id) else { return };
+                apply(layer);
+                let tool = Tool::for_shape(&layer.shape);
+                self.invalidate();
+                if let Some(template) = tool.and_then(|t| self.templates.get_mut(t)) {
+                    apply(template);
+                    self.templates_dirty = true;
+                }
+            }
+            Some(Target::Template(tool)) => {
+                if let Some(template) = self.templates.get_mut(tool) {
+                    apply(template);
+                    self.templates_dirty = true;
+                }
+            }
+            None => {}
+        }
     }
 
-    pub fn highlighter_width(&self) -> f32 {
-        (self.stroke_width * 4.0).clamp(12.0, 48.0)
-    }
-
-    // ----- shape factories (tool → Shape) ------------------------------
-
-    pub fn rect_shape(&self, tool: Tool, rect: RectF) -> Option<Shape> {
-        Some(match tool {
-            Tool::Rect => Shape::Rect { rect, stroke: self.stroke(), fill: None, radius: 0.0 },
-            Tool::Ellipse => Shape::Ellipse { rect, stroke: self.stroke(), fill: None },
-            Tool::Blur => Shape::Blur { rect, radius: 12 },
-            Tool::Pixelate => Shape::Pixelate { rect, block: 12 },
-            Tool::FillRemove => Shape::FillRemove { rect, sample: SampleMode::Edges, color: None },
-            Tool::Spotlight => Shape::Spotlight { rect, dim: Color::rgba(0, 0, 0, 0x99), radius: 0.0 },
-            _ => return None,
-        })
-    }
-
-    pub fn line_shape(&self, tool: Tool, from: [f32; 2], to: [f32; 2]) -> Option<Shape> {
-        Some(match tool {
-            Tool::Line => Shape::Line { from, to, stroke: self.stroke() },
-            Tool::Arrow => Shape::Arrow { from, to, stroke: self.stroke(), head: Default::default() },
-            _ => return None,
-        })
-    }
-
-    pub fn path_shape(&self, tool: Tool, points: Vec<[f32; 2]>) -> Option<Shape> {
-        Some(match tool {
-            Tool::Freehand => Shape::Freehand { points, stroke: self.stroke() },
-            Tool::Highlighter => Shape::Highlighter { points, color: self.color.with_alpha(0x90), width: self.highlighter_width() },
-            _ => return None,
-        })
-    }
-
-    pub fn text_shape(&self, at: [f32; 2], text: String) -> Shape {
-        let font = Font { family: self.config.editor.font_family.clone(), size: self.config.editor.font_size.max(4.0), weight: 700, italic: false };
-        Shape::Text { at, text, font, color: self.color, text_box: Some(TextBox::default()) }
-    }
-
-    pub fn step_shape(&self, at: [f32; 2]) -> Shape {
-        let size = (self.stroke_width * 7.0).clamp(24.0, 64.0);
-        Shape::Step { at, n: self.doc.next_step(), size, fill: self.color, text: contrast_text(self.color) }
+    /// Writes the templates if they changed. Best effort: failing to remember
+    /// tool settings must not get in the way of closing the editor.
+    pub fn save_templates(&mut self) {
+        if !self.templates_dirty {
+            return;
+        }
+        let path = Templates::path();
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if std::fs::write(&path, self.templates.to_json()).is_ok() {
+            self.templates_dirty = false;
+        }
     }
 
     // ----- canvas properties -------------------------------------------
@@ -564,58 +663,85 @@ pub fn contrast_text(fill: Color) -> Color {
     }
 }
 
-fn layer_color(shape: &Shape) -> Option<Color> {
-    match shape {
-        Shape::Rect { stroke, .. } | Shape::Ellipse { stroke, .. } | Shape::Line { stroke, .. } | Shape::Arrow { stroke, .. } | Shape::Freehand { stroke, .. } | Shape::Callout { stroke, .. } => {
-            Some(stroke.color)
-        }
-        Shape::Highlighter { color, .. } | Shape::Text { color, .. } => Some(*color),
-        Shape::Step { fill, .. } => Some(*fill),
-        Shape::FillRemove { color, .. } => *color,
-        Shape::Blur { .. } | Shape::Pixelate { .. } | Shape::Image { .. } | Shape::Spotlight { .. } => None,
-    }
-}
-
-fn apply_color(shape: &mut Shape, c: Color) {
-    match shape {
-        Shape::Rect { stroke, .. } | Shape::Ellipse { stroke, .. } | Shape::Line { stroke, .. } | Shape::Arrow { stroke, .. } | Shape::Freehand { stroke, .. } | Shape::Callout { stroke, .. } => {
-            stroke.color = c
-        }
-        Shape::Highlighter { color, .. } => *color = c.with_alpha(0x90),
-        Shape::Text { color, .. } => *color = c,
-        Shape::Step { fill, text, .. } => {
-            *fill = c;
-            *text = contrast_text(c);
-        }
-        Shape::FillRemove { .. } | Shape::Blur { .. } | Shape::Pixelate { .. } | Shape::Image { .. } | Shape::Spotlight { .. } => {}
-    }
-}
-
-fn layer_width(shape: &Shape) -> Option<f32> {
-    match shape {
-        Shape::Rect { stroke, .. } | Shape::Ellipse { stroke, .. } | Shape::Line { stroke, .. } | Shape::Arrow { stroke, .. } | Shape::Freehand { stroke, .. } | Shape::Callout { stroke, .. } => {
-            Some(stroke.width)
-        }
-        Shape::Highlighter { width, .. } => Some(*width),
-        Shape::Step { size, .. } => Some(*size),
-        _ => None,
-    }
-}
-
-fn apply_width(shape: &mut Shape, w: f32) {
-    match shape {
-        Shape::Rect { stroke, .. } | Shape::Ellipse { stroke, .. } | Shape::Line { stroke, .. } | Shape::Arrow { stroke, .. } | Shape::Freehand { stroke, .. } | Shape::Callout { stroke, .. } => {
-            stroke.width = w
-        }
-        Shape::Highlighter { width, .. } => *width = (w * 4.0).clamp(12.0, 48.0),
-        Shape::Step { size, .. } => *size = (w * 7.0).clamp(24.0, 64.0),
-        _ => {}
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A state over a real 200×100 PNG in a temp dir, templates at defaults.
+    fn state() -> (tempfile::TempDir, EditorState) {
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("shot.png");
+        Pixmap::new(200, 100).unwrap().save_png(&png).unwrap();
+        let opened = open_document(&png).unwrap();
+        let mut st = EditorState::new(opened, Config::default(), Palette::default(), false).unwrap();
+        st.templates = Templates::defaults(Color::rgb(255, 0, 0), 4.0, "sans-serif", 12.0);
+        (dir, st)
+    }
+
+    #[test]
+    fn text_tool_moves_existing_text_instead_of_placing() {
+        let (_dir, mut st) = state();
+        st.tool = Tool::Text;
+        let mut layer = st.place(Tool::Text, Geometry::At([5.0, 5.0])).unwrap();
+        if let Shape::Text { text, .. } = &mut layer.shape {
+            *text = "Hi".into();
+        }
+        st.push_layer(layer);
+        let id = st.selected.clone().unwrap();
+        st.select(None);
+        assert_eq!(st.press(7.0, 8.0), Press::Move(id.clone()), "press on the text grabs it");
+        assert_eq!(st.selected.as_deref(), Some(id.as_str()));
+        st.translate_selected(10.0, 0.0);
+        assert!(matches!(st.doc.get(&id).unwrap().shape, Shape::Text { at: [15.0, 5.0], .. }));
+        assert_eq!(st.press(190.0, 90.0), Press::Draw, "empty canvas places new text");
+        st.tool = Tool::Arrow;
+        assert_eq!(st.press(16.0, 8.0), Press::Draw, "drawing tools draw over layers");
+        st.tool = Tool::Select;
+        assert_eq!(st.press(16.0, 8.0), Press::Move(id.clone()));
+        assert_eq!(st.text_at(16.0, 8.0), Some(id.clone()));
+        st.set_text(&id, "   ".into());
+        assert!(st.doc.get(&id).is_none(), "emptying the text deletes the layer");
+    }
+
+    #[test]
+    fn panel_edits_target_layer_or_template() {
+        let (_dir, mut st) = state();
+        let set_width = |w: f32| {
+            move |l: &mut Layer| {
+                if let Shape::Arrow { stroke, .. } = &mut l.shape {
+                    stroke.width = w;
+                }
+            }
+        };
+        assert_eq!(st.target(), Some(Target::Template(Tool::Arrow)));
+        st.edit("width", set_width(9.0));
+        assert!(!st.can_undo(), "template edits are not document changes");
+        let layer = st.place(Tool::Arrow, Geometry::Line([0.0, 0.0], [20.0, 20.0])).unwrap();
+        assert!(matches!(&layer.shape, Shape::Arrow { stroke, .. } if stroke.width == 9.0));
+        st.push_layer(layer);
+        let id = st.selected.clone().unwrap();
+        assert_eq!(st.target(), Some(Target::Layer(id.clone())));
+        let undo_before = st.undo.len();
+        st.edit("width", set_width(10.0));
+        st.edit("width", set_width(11.0));
+        assert_eq!(st.undo.len(), undo_before + 1, "one undo step per field");
+        st.edit("outline", |l| l.outline = Some(Default::default()));
+        assert_eq!(st.undo.len(), undo_before + 2);
+        assert!(st.templates.get(Tool::Arrow).unwrap().outline.is_some(), "layer edits update the template");
+        st.undo();
+        assert!(st.doc.get(&id).unwrap().outline.is_none());
+        assert!(matches!(&st.doc.get(&id).unwrap().shape, Shape::Arrow { stroke, .. } if stroke.width == 11.0));
+    }
+
+    #[test]
+    fn steps_number_themselves() {
+        let (_dir, mut st) = state();
+        for expected in 1..=2 {
+            let layer = st.place(Tool::Step, Geometry::At([10.0, 10.0])).unwrap();
+            assert!(matches!(layer.shape, Shape::Step { n, .. } if n == expected));
+            st.push_layer(layer);
+        }
+    }
 
     #[test]
     fn contrast_and_paths() {

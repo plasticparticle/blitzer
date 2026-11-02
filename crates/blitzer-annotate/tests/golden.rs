@@ -85,8 +85,8 @@ fn shapes() {
     d.push(Shape::Rect { rect: RectF::new(20.0, 20.0, 100.0, 60.0), stroke: Stroke::new(Color::rgb(255, 85, 85), 4.0), fill: None, radius: 8.0 });
     d.push(Shape::Ellipse { rect: RectF::new(140.0, 20.0, 80.0, 60.0), stroke: Stroke::new(Color::rgb(80, 250, 123), 3.0), fill: Some(Color::rgba(80, 250, 123, 60)) });
     d.push(Shape::Line { from: [20.0, 120.0], to: [120.0, 180.0], stroke: Stroke::new(Color::WHITE, 2.0) });
-    d.push(Shape::Arrow { from: [140.0, 180.0], to: [300.0, 110.0], stroke: Stroke::new(Color::rgb(255, 85, 85), 6.0), head: ArrowHead::Filled });
-    d.push(Shape::Arrow { from: [240.0, 30.0], to: [300.0, 60.0], stroke: Stroke::new(Color::BLACK, 3.0), head: ArrowHead::Open });
+    d.push(Shape::Arrow { from: [140.0, 180.0], to: [300.0, 110.0], stroke: Stroke::new(Color::rgb(255, 85, 85), 6.0), head: ArrowHead::Filled, head_size: 1.0 });
+    d.push(Shape::Arrow { from: [240.0, 30.0], to: [300.0, 60.0], stroke: Stroke::new(Color::BLACK, 3.0), head: ArrowHead::Open, head_size: 1.0 });
     d.push(Shape::Freehand { points: vec![[30.0, 100.0], [50.0, 90.0], [70.0, 105.0], [90.0, 95.0]], stroke: Stroke::new(Color::rgb(0, 0, 0), 5.0) });
     d.push(Shape::Highlighter { points: vec![[150.0, 150.0], [260.0, 150.0]], color: Color::rgba(241, 250, 140, 0x90), width: 24.0 });
     check("shapes", &d, &RenderOptions::default());
@@ -137,6 +137,45 @@ fn text_steps_callout() {
         stroke: Stroke::new(Color::WHITE, 2.0),
     });
     check("text_steps_callout", &d, &RenderOptions::default());
+}
+
+fn styled(shape: Shape, outline: Option<Outline>, shadow: Option<Shadow>) -> Layer {
+    Layer { outline, shadow, ..Layer::new(shape) }
+}
+
+#[test]
+fn layer_styles() {
+    let mut d = base_doc();
+    let white = Some(Outline { color: Color::WHITE, width: 3.0 });
+    let soft = Some(Shadow { blur: 8, offset: [3.0, 4.0], color: Color::rgba(0, 0, 0, 160) });
+    d.push_layer(styled(
+        Shape::Arrow { from: [30.0, 170.0], to: [150.0, 60.0], stroke: Stroke::new(Color::rgb(255, 85, 85), 6.0), head: ArrowHead::Filled, head_size: 1.6 },
+        white.clone(),
+        soft.clone(),
+    ));
+    d.push_layer(styled(Shape::Rect { rect: RectF::new(180.0, 30.0, 110.0, 60.0), stroke: Stroke::new(Color::rgb(80, 250, 123), 4.0), fill: None, radius: 10.0 }, white, None));
+    d.push_layer(styled(
+        Shape::Ellipse { rect: RectF::new(190.0, 120.0, 90.0, 50.0), stroke: Stroke { dash: vec![10.0, 6.0], ..Stroke::new(Color::rgb(241, 250, 140), 4.0) }, fill: Some(Color::rgba(0, 0, 0, 90)) },
+        None,
+        soft,
+    ));
+    check("layer_styles", &d, &RenderOptions::default());
+}
+
+#[test]
+fn text_styles() {
+    if !setup_font() {
+        eprintln!("skipping: DejaVuSans-Bold not available");
+        return;
+    }
+    let mut d = base_doc();
+    let font = Font { size: 30.0, weight: 700, ..Default::default() };
+    let outline = Some(Outline { color: Color::BLACK, width: 2.5 });
+    let shadow = Some(Shadow { blur: 6, offset: [2.0, 3.0], color: Color::rgba(0, 0, 0, 200) });
+    d.push_layer(styled(Shape::Text { at: [20.0, 30.0], text: "Outline".into(), font: font.clone(), color: Color::rgb(241, 250, 140), text_box: None }, outline, shadow.clone()));
+    d.push_layer(styled(Shape::Text { at: [20.0, 110.0], text: "Box + shadow".into(), font, color: Color::WHITE, text_box: Some(TextBox::default()) }, None, shadow.clone()));
+    d.push_layer(styled(Shape::Step { at: [280.0, 60.0], n: 3, size: 44.0, fill: Color::rgb(255, 85, 85), text: Color::WHITE }, Some(Outline::default()), shadow));
+    check("text_styles", &d, &RenderOptions::default());
 }
 
 #[test]

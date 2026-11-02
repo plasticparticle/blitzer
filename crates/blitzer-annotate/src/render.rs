@@ -76,13 +76,14 @@ fn polyline(points: &[[f32; 2]]) -> Option<tiny_skia::Path> {
     pb.finish()
 }
 
-fn arrow_paths(from: [f32; 2], to: [f32; 2], width: f32, head: ArrowHead) -> (Option<tiny_skia::Path>, Option<tiny_skia::Path>) {
+fn arrow_paths(from: [f32; 2], to: [f32; 2], width: f32, head: ArrowHead, head_size: f32) -> (Option<tiny_skia::Path>, Option<tiny_skia::Path>) {
     let dx = to[0] - from[0];
     let dy = to[1] - from[1];
     let len = (dx * dx + dy * dy).sqrt().max(0.001);
     let (ux, uy) = (dx / len, dy / len);
-    let head_len = (width * 3.5).clamp(8.0, len.max(8.0));
-    let head_w = width * 2.2;
+    let scale = head_size.clamp(0.25, 8.0);
+    let head_len = (width * 3.5 * scale).clamp(8.0, len.max(8.0));
+    let head_w = width * 2.2 * scale;
     // Shorten the shaft so the round cap does not poke through the tip.
     let shaft_end = if head == ArrowHead::None { to } else { [to[0] - ux * head_len * 0.8, to[1] - uy * head_len * 0.8] };
     let shaft = polyline(&[from, shaft_end]);
@@ -113,10 +114,60 @@ fn resolve_image(path: &Path, opts: &RenderOptions) -> Option<Pixmap> {
     Pixmap::load_png(&p).ok()
 }
 
-/// Draws one layer onto the working pixmap (source coordinates).
+/// Draws one layer onto the working pixmap (source coordinates), including
+/// its outline and drop shadow.
 pub fn draw_layer(pm: &mut Pixmap, layer: &Layer, opts: &RenderOptions) {
+    let outline = layer.outline.as_ref().filter(|o| o.width > 0.0);
+    if !layer.shape.supports_style() || (outline.is_none() && layer.shadow.is_none()) {
+        draw_shape(pm, &layer.shape, opts);
+        return;
+    }
+    draw_styled(pm, &layer.shape, outline, layer.shadow.as_ref(), opts);
+}
+
+/// Renders the shape on its own transparent pixmap, grows an outline around
+/// that silhouette, casts the shadow of both, and composites shadow → outline
+/// → shape. Working from the silhouette keeps the look identical for every
+/// kind of layer, text included.
+fn draw_styled(pm: &mut Pixmap, shape: &Shape, outline: Option<&Outline>, shadow: Option<&Shadow>, opts: &RenderOptions) {
+    let outline_w = outline.map(|o| o.width).unwrap_or(0.0);
+    let (blur, offset) = shadow.map(|s| (s.blur, s.offset)).unwrap_or((0, [0.0, 0.0]));
+    // Three box passes of radius ceil(blur / 1.7) spread about three radii.
+    let spread = 3.0 * (blur as f32 / 1.7).ceil();
+    let margin = outline_w.ceil() + spread + 2.0;
+    let reach = margin + offset[0].abs().max(offset[1].abs());
+    let b = shape.bounds();
+    let x0 = (b.x - margin).floor().max(-reach.ceil());
+    let y0 = (b.y - margin).floor().max(-reach.ceil());
+    let x1 = (b.right() + margin).ceil().min(pm.width() as f32 + reach.ceil());
+    let y1 = (b.bottom() + margin).ceil().min(pm.height() as f32 + reach.ceil());
+    let Some(mut silhouette) = (x1 > x0 && y1 > y0).then(|| Pixmap::new((x1 - x0) as u32, (y1 - y0) as u32)).flatten() else {
+        draw_shape(pm, shape, opts);
+        return;
+    };
+    let mut local = shape.clone();
+    local.translate(-x0, -y0);
+    draw_shape(&mut silhouette, &local, opts);
+
+    let styled = match outline {
+        Some(o) => {
+            let mut out = effects::outline_of(&silhouette, o.width, o.color);
+            out.draw_pixmap(0, 0, silhouette.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+            out
+        }
+        None => silhouette,
+    };
+    if let Some(sh) = shadow {
+        let cast = effects::shadow_of(&styled, sh.blur, sh.color);
+        pm.draw_pixmap((x0 + sh.offset[0].round()) as i32, (y0 + sh.offset[1].round()) as i32, cast.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+    }
+    pm.draw_pixmap(x0 as i32, y0 as i32, styled.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+}
+
+/// Draws the bare shape, without layer style.
+fn draw_shape(pm: &mut Pixmap, shape: &Shape, opts: &RenderOptions) {
     let id = Transform::identity();
-    match &layer.shape {
+    match shape {
         Shape::Rect { rect, stroke, fill, radius } => {
             if let Some(path) = rounded_rect(*rect, *radius) {
                 if let Some(f) = fill {
@@ -142,8 +193,8 @@ pub fn draw_layer(pm: &mut Pixmap, layer: &Layer, opts: &RenderOptions) {
                 pm.stroke_path(&path, &paint_fill(stroke.color), &sk_stroke(stroke), id, None);
             }
         }
-        Shape::Arrow { from, to, stroke, head } => {
-            let (shaft, head_path) = arrow_paths(*from, *to, stroke.width, *head);
+        Shape::Arrow { from, to, stroke, head, head_size } => {
+            let (shaft, head_path) = arrow_paths(*from, *to, stroke.width, *head, *head_size);
             if let Some(p) = shaft {
                 pm.stroke_path(&p, &paint_fill(stroke.color), &sk_stroke(stroke), id, None);
             }

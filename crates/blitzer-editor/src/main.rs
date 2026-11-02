@@ -5,7 +5,9 @@
 //! ```
 
 mod canvas;
+mod panel;
 mod state;
+mod templates;
 mod window;
 
 use anyhow::{Context, Result};
@@ -48,13 +50,20 @@ fn main() -> Result<()> {
     let source_changed = opened.source_matches == Some(false);
     let state = state::EditorState::new(opened, config, palette, args.compat)?;
 
+    gtk::gio::resources_register_include!("blitzer-editor.gresource").context("cannot register bundled icons")?;
     let app = adw::Application::builder().application_id(APP_ID).flags(gtk::gio::ApplicationFlags::NON_UNIQUE).build();
     let pending: Rc<RefCell<Option<state::EditorState>>> = Rc::new(RefCell::new(Some(state)));
     // Owns the window's UI state for the application's lifetime.
-    let ui: RefCell<Option<Rc<window::Ui>>> = RefCell::new(None);
+    let ui: Rc<RefCell<Option<Rc<window::Ui>>>> = Rc::new(RefCell::new(None));
+    let holder = ui.clone();
     app.connect_activate(move |app| {
         if let Some(state) = pending.borrow_mut().take() {
-            *ui.borrow_mut() = Some(window::build(app, state, source_changed));
+            *holder.borrow_mut() = Some(window::build(app, state, source_changed));
+        }
+    });
+    app.connect_shutdown(move |_| {
+        if let Some(ui) = ui.borrow().as_ref() {
+            ui.state.borrow_mut().save_templates();
         }
     });
     // Arguments were parsed by clap; keep GTK from re-parsing them.

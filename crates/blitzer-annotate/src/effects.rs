@@ -196,6 +196,86 @@ pub fn premultiply(c: Color) -> [u8; 4] {
     [((c.r as u32 * a + 127) / 255) as u8, ((c.g as u32 * a + 127) / 255) as u8, ((c.b as u32 * a + 127) / 255) as u8, c.a]
 }
 
+/// A contour `width` px wide around the opaque pixels of `src`, filled with
+/// `color` (premultiplied). Distances come from an exact Euclidean distance
+/// transform, and coverage falls off over the outermost pixel, so the outer
+/// edge is anti-aliased and corners are round at any width.
+pub fn outline_of(src: &Pixmap, width: f32, color: Color) -> Pixmap {
+    let (w, h) = (src.width() as usize, src.height() as usize);
+    let mut out = Pixmap::new(src.width(), src.height()).expect("pixmap");
+    if w == 0 || h == 0 || width <= 0.0 {
+        return out;
+    }
+    // Faint anti-aliasing fringe does not count as inside; it would thicken
+    // the contour by up to a pixel.
+    let mut dist: Vec<f64> = src.data().iter().skip(3).step_by(4).map(|&a| if a > 48 { 0.0 } else { INF }).collect();
+    let n = w.max(h);
+    let (mut f, mut d, mut v, mut z) = (vec![0.0; n], vec![0.0; n], vec![0usize; n], vec![0.0; n + 1]);
+    for x in 0..w {
+        for y in 0..h {
+            f[y] = dist[y * w + x];
+        }
+        distance_1d(&f[..h], &mut d[..h], &mut v, &mut z);
+        for y in 0..h {
+            dist[y * w + x] = d[y];
+        }
+    }
+    for y in 0..h {
+        f[..w].copy_from_slice(&dist[y * w..y * w + w]);
+        distance_1d(&f[..w], &mut d[..w], &mut v, &mut z);
+        dist[y * w..y * w + w].copy_from_slice(&d[..w]);
+    }
+    let pc = premultiply(color);
+    let data = out.data_mut();
+    for (i, d2) in dist.iter().enumerate() {
+        let px = &mut data[i * 4..i * 4 + 4];
+        // Distances run between pixel centres; the silhouette's edge lies half a
+        // pixel out from its own centre, and coverage is measured to the far
+        // side of the pixel: width - (d - 0.5) + 0.5.
+        let coverage = (width as f64 + 1.0 - d2.sqrt()).clamp(0.0, 1.0);
+        if coverage > 0.0 {
+            for c in 0..4 {
+                px[c] = (pc[c] as f64 * coverage).round() as u8;
+            }
+        }
+    }
+    out
+}
+
+const INF: f64 = 1e20;
+
+/// Felzenszwalb–Huttenlocher 1-D squared distance transform of `f` into `d`.
+fn distance_1d(f: &[f64], d: &mut [f64], v: &mut [usize], z: &mut [f64]) {
+    let n = f.len();
+    if n == 0 {
+        return;
+    }
+    let parabola = |q: usize, p: usize| ((f[q] + (q * q) as f64) - (f[p] + (p * p) as f64)) / (2 * q - 2 * p) as f64;
+    let mut k = 0usize;
+    v[0] = 0;
+    z[0] = -INF;
+    z[1] = INF;
+    for q in 1..n {
+        let mut s = parabola(q, v[k]);
+        while s <= z[k] {
+            k -= 1;
+            s = parabola(q, v[k]);
+        }
+        k += 1;
+        v[k] = q;
+        z[k] = s;
+        z[k + 1] = INF;
+    }
+    k = 0;
+    for (q, dq) in d.iter_mut().enumerate() {
+        while z[k + 1] < q as f64 {
+            k += 1;
+        }
+        let dx = q as f64 - v[k] as f64;
+        *dq = dx * dx + f[v[k]];
+    }
+}
+
 /// Builds a blurred, coloured silhouette of `mask` (alpha only) for drop shadows.
 pub fn shadow_of(mask: &Pixmap, blur: u32, color: Color) -> Pixmap {
     let mut pm = Pixmap::new(mask.width(), mask.height()).expect("pixmap");
@@ -233,6 +313,19 @@ mod tests {
         pm.fill(tiny_skia::Color::from_rgba8(10, 20, 30, 255));
         blur_rect(&mut pm, 2, 2, 10, 10, 5);
         assert!(pm.data().chunks(4).all(|p| p == [10, 20, 30, 255]));
+    }
+    #[test]
+    fn outline_rings_the_silhouette() {
+        let mut pm = Pixmap::new(21, 21).unwrap();
+        fill_rect_raw(&mut pm, 10, 10, 1, 1, [255, 255, 255, 255]);
+        let out = outline_of(&pm, 3.0, Color::rgb(255, 0, 0));
+        let alpha = |x: usize, y: usize| out.data()[(y * 21 + x) * 4 + 3];
+        assert_eq!(alpha(10, 10), 255, "covers the shape itself");
+        assert_eq!(alpha(13, 10), 255, "full at the stated width");
+        assert_eq!(alpha(12, 12), 255, "round, not square: distance 2.83");
+        assert_eq!(alpha(13, 13), 0, "distance 4.24 is outside a 3px contour");
+        assert!(alpha(14, 10) == 0 && alpha(10, 14) == 0);
+        assert_eq!(out.data()[(10 * 21 + 13) * 4], 255, "premultiplied red");
     }
     #[test]
     fn edge_sample_median() {

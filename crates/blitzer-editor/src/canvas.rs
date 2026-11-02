@@ -2,7 +2,8 @@
 //! and the in-progress shape; owns the pointer gestures and the tool state
 //! machine.
 
-use crate::state::{core_color, EditorState, Tool};
+use crate::state::{core_color, EditorState, Press, Tool};
+use crate::templates::Geometry;
 use crate::window::Ui;
 use blitzer_annotate::{Color, RectF, Shape};
 use gtk::prelude::*;
@@ -15,6 +16,7 @@ pub const MAX_ZOOM: f64 = 8.0;
 
 /// An active pointer drag.
 struct Drag {
+    /// `Tool::Select` means "move the selected layer", whatever tool is active.
     tool: Tool,
     start: [f32; 2],
     last: [f32; 2],
@@ -141,14 +143,14 @@ pub fn install(ui: &Rc<Ui>) {
     });
     area.add_controller(drag);
 
+    // Clicks act on release: a press may still become a drag (moving a text
+    // or step), and GTK only reports the release when the pointer stayed put.
     let click = gtk::GestureClick::new();
     click.set_button(gdk::BUTTON_PRIMARY);
     let weak = Rc::downgrade(ui);
-    click.connect_pressed(move |_, n, x, y| {
+    click.connect_released(move |_, n, x, y| {
         if let Some(ui) = weak.upgrade() {
-            if n == 1 {
-                on_click(&ui, x, y);
-            }
+            on_click(&ui, n, x, y);
         }
     });
     area.add_controller(click);
@@ -174,12 +176,11 @@ fn on_drag_begin(ui: &Ui, wx: f64, wy: f64) {
         let mut st = ui.state.borrow_mut();
         let mut view = ui.view.borrow_mut();
         let tool = st.tool;
-        if tool == Tool::Select {
-            let hit = st.select_at(x, y);
-            view.drag = hit.then(|| Drag { tool, start: [x, y], last: [x, y], ..Default::default() });
-        } else if !tool.is_click() {
-            view.drag = Some(Drag { tool, start: [x, y], last: [x, y], points: vec![[x, y]], began: false });
-        }
+        view.drag = match st.press(x, y) {
+            Press::Move(_) => Some(Drag { tool: Tool::Select, start: [x, y], last: [x, y], ..Default::default() }),
+            Press::Draw if !tool.is_click() => Some(Drag { tool, start: [x, y], last: [x, y], points: vec![[x, y]], began: false }),
+            Press::Draw | Press::Nothing => None,
+        };
     }
     ui.refresh();
 }
@@ -205,14 +206,14 @@ fn on_drag_update(ui: &Ui, wx: f64, wy: f64) {
                 let (sw, sh) = (st.doc.source.width, st.doc.source.height);
                 view.crop_preview = Some(clamp_rect(RectF::from_corners(start[0], start[1], x, y), sw, sh));
             }
-            t if t.is_rect_drag() => view.preview = st.rect_shape(t, RectF::from_corners(start[0], start[1], x, y)),
-            t if t.is_line_drag() => view.preview = st.line_shape(t, start, [x, y]),
+            t if t.is_rect_drag() => view.preview = st.place(t, Geometry::Rect(RectF::from_corners(start[0], start[1], x, y))).map(|l| l.shape),
+            t if t.is_line_drag() => view.preview = st.place(t, Geometry::Line(start, [x, y])).map(|l| l.shape),
             t if t.is_path_drag() => {
                 if dist(drag.last, [x, y]) >= 2.0 {
                     drag.points.push([x, y]);
                     drag.last = [x, y];
                 }
-                view.preview = st.path_shape(t, drag.points.clone());
+                view.preview = st.place(t, Geometry::Points(drag.points.clone())).map(|l| l.shape);
             }
             _ => {}
         }
@@ -247,15 +248,15 @@ fn on_drag_end(ui: &Ui, wx: f64, wy: f64) {
             t if t.is_rect_drag() => {
                 let r = RectF::from_corners(start[0], start[1], x, y);
                 if r.w >= 1.0 && r.h >= 1.0 {
-                    if let Some(shape) = st.rect_shape(t, r) {
-                        st.push_shape(shape);
+                    if let Some(layer) = st.place(t, Geometry::Rect(r)) {
+                        st.push_layer(layer);
                     }
                 }
             }
             t if t.is_line_drag() => {
                 if dist(start, [x, y]) >= 1.0 {
-                    if let Some(shape) = st.line_shape(t, start, [x, y]) {
-                        st.push_shape(shape);
+                    if let Some(layer) = st.place(t, Geometry::Line(start, [x, y])) {
+                        st.push_layer(layer);
                     }
                 }
             }
@@ -265,8 +266,8 @@ fn on_drag_end(ui: &Ui, wx: f64, wy: f64) {
                     points.push([x, y]);
                 }
                 if points.len() >= 2 {
-                    if let Some(shape) = st.path_shape(t, points) {
-                        st.push_shape(shape);
+                    if let Some(layer) = st.place(t, Geometry::Points(points)) {
+                        st.push_layer(layer);
                     }
                 }
             }
@@ -276,16 +277,27 @@ fn on_drag_end(ui: &Ui, wx: f64, wy: f64) {
     ui.refresh();
 }
 
-fn on_click(ui: &Rc<Ui>, wx: f64, wy: f64) {
+/// A click that did not turn into a drag. `n` counts clicks in a row.
+fn on_click(ui: &Rc<Ui>, n: i32, wx: f64, wy: f64) {
     let (x, y) = to_source(ui, wx, wy);
-    let tool = ui.state.borrow().tool;
-    match tool {
-        Tool::Text => open_text_popover(ui, wx, wy, [x, y]),
-        Tool::Step => {
+    let (tool, text_hit) = {
+        let st = ui.state.borrow();
+        (st.tool, st.text_at(x, y))
+    };
+    match (tool, n) {
+        // Clicking text with the Text tool edits it; anywhere else places new text.
+        (Tool::Text, 1) => open_text_popover(ui, wx, wy, [x, y], text_hit),
+        (Tool::Select, 2) if text_hit.is_some() => open_text_popover(ui, wx, wy, [x, y], text_hit),
+        (Tool::Step, 1) => {
             {
                 let mut st = ui.state.borrow_mut();
-                let shape = st.step_shape([x, y]);
-                st.push_shape(shape);
+                // A click on an existing step only selected it (see `EditorState::press`).
+                let on_step = st.hit_where(x, y, |s| matches!(s, Shape::Step { .. })).is_some();
+                if !on_step {
+                    if let Some(layer) = st.place(Tool::Step, Geometry::At([x, y])) {
+                        st.push_layer(layer);
+                    }
+                }
             }
             ui.refresh();
         }
@@ -293,11 +305,17 @@ fn on_click(ui: &Rc<Ui>, wx: f64, wy: f64) {
     }
 }
 
-/// Text tool: a popover with a text view and an OK button at the click.
-fn open_text_popover(ui: &Rc<Ui>, wx: f64, wy: f64, at: [f32; 2]) {
+/// A popover with a text view at the click: places new text at `at`, or
+/// edits the text layer `editing` (emptying it deletes the layer).
+/// Ctrl+Enter confirms.
+fn open_text_popover(ui: &Rc<Ui>, wx: f64, wy: f64, at: [f32; 2], editing: Option<String>) {
     if ui.popover_open.get() {
         return;
     }
+    let existing = editing.as_ref().and_then(|id| match ui.state.borrow().doc.get(id).map(|l| &l.shape) {
+        Some(Shape::Text { text, .. }) => Some(text.clone()),
+        _ => None,
+    });
     let pop = gtk::Popover::new();
     pop.set_parent(&ui.area);
     pop.set_pointing_to(Some(&gdk::Rectangle::new(wx as i32, wy as i32, 1, 1)));
@@ -307,7 +325,10 @@ fn open_text_popover(ui: &Rc<Ui>, wx: f64, wy: f64, at: [f32; 2]) {
     text.set_wrap_mode(gtk::WrapMode::WordChar);
     text.set_size_request(260, 80);
     text.add_css_class("blitzer-text-entry");
-    let ok = gtk::Button::with_label("OK");
+    if let Some(t) = &existing {
+        text.buffer().set_text(t);
+    }
+    let ok = gtk::Button::with_label(if editing.is_some() { "Update" } else { "OK" });
     ok.add_css_class("suggested-action");
     ok.set_halign(gtk::Align::End);
     vbox.append(&text);
@@ -323,15 +344,34 @@ fn open_text_popover(ui: &Rc<Ui>, wx: f64, wy: f64, at: [f32; 2]) {
         if let Some(ui) = weak.upgrade() {
             let buf = text2.buffer();
             let (start, end) = buf.bounds();
-            let s = buf.text(&start, &end, false).to_string();
-            if !s.trim().is_empty() {
-                let mut st = ui.state.borrow_mut();
-                let shape = st.text_shape(at, s.trim_end().to_string());
-                st.push_shape(shape);
+            let s = buf.text(&start, &end, false).trim_end().to_string();
+            let mut st = ui.state.borrow_mut();
+            match &editing {
+                Some(id) => st.set_text(id, s),
+                None if !s.trim().is_empty() => {
+                    if let Some(mut layer) = st.place(Tool::Text, Geometry::At(at)) {
+                        if let Shape::Text { text, .. } = &mut layer.shape {
+                            *text = s;
+                        }
+                        st.push_layer(layer);
+                    }
+                }
+                None => {}
             }
         }
         pop2.popdown();
     });
+
+    let confirm = gtk::EventControllerKey::new();
+    let ok2 = ok.clone();
+    confirm.connect_key_pressed(move |_, key, _, mods| {
+        if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter) && mods.contains(gdk::ModifierType::CONTROL_MASK) {
+            ok2.emit_clicked();
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    });
+    text.add_controller(confirm);
 
     let weak = Rc::downgrade(ui);
     pop.connect_closed(move |p| {

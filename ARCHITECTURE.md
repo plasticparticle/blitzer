@@ -338,7 +338,8 @@ never destructive; export flattens.
               "shadow": {"blur":24,"offset":[0,8],"color":"#00000080"},
               "padding": 0 },
   "layers": [
-    { "id": "l1", "kind": "arrow", "from": [100,100], "to": [400,300], "stroke": {"color":"#ff5555","width":6}, "head": "filled", "visible": true },
+    { "id": "l1", "kind": "arrow", "from": [100,100], "to": [400,300], "stroke": {"color":"#ff5555","width":6}, "head": "filled", "head_size": 1.5, "visible": true,
+      "outline": {"color":"#ffffff","width":3}, "shadow": {"blur":8,"offset":[2,3],"color":"#000000a0"} },
     { "id": "l2", "kind": "step", "at": [500,200], "n": 1, "size": 40, "fill": "#ff5555", "text": "#ffffff" },
     { "id": "l3", "kind": "pixelate", "rect": {"x":0,"y":0,"w":300,"h":80}, "block": 12 },
     { "id": "l4", "kind": "text", "at": [600,600], "text": "Hallo", "font": {"family":"sans","size":32,"weight":700}, "color":"#ffffff", "box": {"fill":"#000000aa","radius":6,"padding":8} },
@@ -351,6 +352,13 @@ Layer kinds (Tier 2): `rect`, `ellipse`, `line`, `arrow`, `freehand`,
 `highlighter`, `text`, `callout`, `step`, `blur`, `pixelate`, `fill-remove`,
 `image`, `spotlight`. Unknown kinds are preserved verbatim on load/save
 (forward compatibility) and skipped by the renderer with a warning.
+
+`outline` and `shadow` are optional on every layer and apply to vector kinds
+(not to `blur`, `pixelate`, `fill-remove`, `spotlight`, `image` or the
+multiply-blended `highlighter`). The renderer draws the shape alone, grows the
+outline from its silhouette with a Euclidean distance transform, casts the
+shadow of shape plus outline, and composites the three. Absent fields and
+`head_size` 1 are omitted when saving, so older files are unchanged.
 
 Why sidecar rather than a PNG `iTXt` chunk: a PNG that *looks* unannotated in
 every viewer but carries edits is surprising, and metadata-stripping tools

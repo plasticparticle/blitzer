@@ -222,6 +222,9 @@ pub enum Shape {
         stroke: Stroke,
         #[serde(default)]
         head: ArrowHead,
+        /// Head length and width relative to the default for the stroke width.
+        #[serde(default = "one", skip_serializing_if = "is_one")]
+        head_size: f32,
     },
     Freehand {
         points: Vec<[f32; 2]>,
@@ -330,8 +333,24 @@ fn default_dim() -> Color {
 fn one() -> f32 {
     1.0
 }
+fn is_one(v: &f32) -> bool {
+    (*v - 1.0).abs() < f32::EPSILON
+}
 fn yes() -> bool {
     true
+}
+
+/// Contour drawn around a layer's rendered silhouette, beneath it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Outline {
+    pub color: Color,
+    pub width: f32,
+}
+impl Default for Outline {
+    fn default() -> Self {
+        Outline { color: Color::WHITE, width: 3.0 }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -341,6 +360,12 @@ pub struct Layer {
     pub visible: bool,
     #[serde(default)]
     pub locked: bool,
+    /// Outline and drop shadow apply to every vector layer the same way (see
+    /// [`Shape::supports_style`]); pixel effects ignore them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline: Option<Outline>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadow: Option<Shadow>,
     #[serde(flatten)]
     pub shape: Shape,
 }
@@ -466,8 +491,14 @@ impl Document {
     }
 
     pub fn push(&mut self, shape: Shape) -> String {
+        self.push_layer(Layer::new(shape))
+    }
+
+    /// Appends a layer (style included) under a fresh id; returns the id.
+    pub fn push_layer(&mut self, mut layer: Layer) -> String {
         let id = self.next_id();
-        self.layers.push(StoredLayer::Known(Layer { id: id.clone(), visible: true, locked: false, shape }));
+        layer.id = id.clone();
+        self.layers.push(StoredLayer::Known(layer));
         id
     }
 
@@ -514,9 +545,18 @@ impl Document {
 }
 
 impl Layer {
-    /// Axis-aligned bounds in source coordinates (stroke width included).
+    /// An unstyled, visible layer; the id is assigned by [`Document::push_layer`].
+    pub fn new(shape: Shape) -> Self {
+        Layer { id: String::new(), visible: true, locked: false, outline: None, shadow: None, shape }
+    }
+    /// Axis-aligned bounds in source coordinates (stroke width and outline
+    /// included, drop shadow excluded).
     pub fn bounds(&self) -> RectF {
-        self.shape.bounds()
+        let outline = match (&self.outline, self.shape.supports_style()) {
+            (Some(o), true) => o.width.max(0.0),
+            _ => 0.0,
+        };
+        self.shape.bounds().inflate(outline)
     }
     pub fn translate(&mut self, dx: f32, dy: f32) {
         self.shape.translate(dx, dy);
@@ -536,7 +576,8 @@ impl Shape {
     pub fn bounds(&self) -> RectF {
         match self {
             Shape::Rect { rect, stroke, .. } | Shape::Ellipse { rect, stroke, .. } => rect.inflate(stroke.width / 2.0),
-            Shape::Line { from, to, stroke } | Shape::Arrow { from, to, stroke, .. } => pts_bounds(&[*from, *to], stroke.width * 2.0),
+            Shape::Line { from, to, stroke } => pts_bounds(&[*from, *to], stroke.width * 2.0),
+            Shape::Arrow { from, to, stroke, head_size, .. } => pts_bounds(&[*from, *to], stroke.width * 2.2 * head_size.max(1.0)),
             Shape::Freehand { points, stroke } => pts_bounds(points, stroke.width / 2.0),
             Shape::Highlighter { points, width, .. } => pts_bounds(points, width / 2.0),
             Shape::Text { at, text, font, text_box, .. } => {
@@ -574,6 +615,13 @@ impl Shape {
                 mv(tail);
             }
         }
+    }
+
+    /// Whether outline and drop shadow apply: vector layers drawn with normal
+    /// blending. Pixel effects, the spotlight, images and the multiply-blended
+    /// highlighter do not take them.
+    pub fn supports_style(&self) -> bool {
+        !matches!(self, Shape::Blur { .. } | Shape::Pixelate { .. } | Shape::FillRemove { .. } | Shape::Spotlight { .. } | Shape::Image { .. } | Shape::Highlighter { .. })
     }
 
     /// Effects that rewrite source pixels (order-sensitive).
@@ -636,6 +684,22 @@ mod tests {
         let out = serde_json::to_value(&d).unwrap();
         assert_eq!(out["layers"][1]["kind"], "hologram");
         assert_eq!(out["layers"][0]["stroke"]["color"], "#ff0000");
+    }
+    #[test]
+    fn style_is_optional_and_roundtrips() {
+        let old = r##"{"id":"l1","kind":"arrow","from":[0,0],"to":[10,0]}"##;
+        let l: Layer = serde_json::from_str(old).unwrap();
+        assert!(l.outline.is_none() && l.shadow.is_none());
+        assert!(matches!(l.shape, Shape::Arrow { head_size, .. } if head_size == 1.0));
+        let out = serde_json::to_value(&l).unwrap();
+        assert!(out.get("outline").is_none() && out.get("head_size").is_none(), "defaults stay out of the file: {out}");
+
+        let mut styled = l.clone();
+        styled.outline = Some(Outline { color: Color::WHITE, width: 4.0 });
+        styled.shadow = Some(Shadow::default());
+        let back: Layer = serde_json::from_value(serde_json::to_value(&styled).unwrap()).unwrap();
+        assert_eq!(back, styled);
+        assert_eq!(styled.bounds().x, l.bounds().x - 4.0, "outline widens the bounds");
     }
     #[test]
     fn bounds_and_hit() {
