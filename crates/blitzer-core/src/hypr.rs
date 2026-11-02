@@ -143,8 +143,47 @@ pub fn active_window() -> Result<Option<Client>> {
 pub fn cursor_pos() -> Result<CursorPos> {
     Ok(serde_json::from_str(&request("j/cursorpos")?)?)
 }
+/// Whether a command reply means success. Hyprland answers `ok`, and reports
+/// failure as a reply body rather than as a transport error, so a caller that
+/// only checks `is_ok()` cannot tell the two apart.
+fn reply_ok(reply: &str) -> bool {
+    reply.trim().eq_ignore_ascii_case("ok")
+}
+
+/// `cursor:no_hardware_cursors` + `2` -> `hl.config({ cursor = { no_hardware_cursors = 2 } })`.
+fn lua_config_expr(key: &str, value: &str) -> String {
+    let literal = match value {
+        "true" | "false" => value.to_string(),
+        v if v.parse::<f64>().is_ok() => v.to_string(),
+        v => format!("\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\"")),
+    };
+    let mut expr = literal;
+    for part in key.split(':').rev() {
+        expr = format!("{{ {part} = {expr} }}");
+    }
+    format!("hl.config({expr})")
+}
+
+/// Sets a Hyprland option.
+///
+/// Hyprland's Lua config provider refuses `keyword` outright ("keyword can't
+/// work with non-legacy parsers. Use eval.") and returns that refusal as an
+/// ordinary reply, so the old call looked like it had succeeded and cursor
+/// exclusion quietly did nothing. Try `eval` first, as Omarchy's own capture
+/// script does, and keep `keyword` for legacy configs.
 pub fn keyword(key: &str, value: &str) -> Result<()> {
-    request(&format!("keyword {key} {value}")).map(|_| ())
+    let expr = lua_config_expr(key, value);
+    match request(&format!("eval {expr}")) {
+        Ok(r) if reply_ok(&r) => return Ok(()),
+        Ok(r) => log::debug!("hyprctl eval {expr}: {}", r.trim()),
+        Err(e) => log::debug!("hyprctl eval {expr}: {e}"),
+    }
+    let reply = request(&format!("keyword {key} {value}"))?;
+    if reply_ok(&reply) {
+        Ok(())
+    } else {
+        Err(Error::Other(anyhow::anyhow!("hyprctl keyword {key} {value}: {}", reply.trim())))
+    }
 }
 pub fn dispatch(cmd: &str) -> Result<()> {
     request(&format!("dispatch {cmd}")).map(|_| ())
@@ -218,6 +257,24 @@ impl Drop for CursorGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lua_config_expr_nests_on_the_colon() {
+        assert_eq!(lua_config_expr("cursor:no_hardware_cursors", "2"), "hl.config({ cursor = { no_hardware_cursors = 2 } })");
+        assert_eq!(lua_config_expr("cursor:no_hardware_cursors", "false"), "hl.config({ cursor = { no_hardware_cursors = false } })");
+        assert_eq!(lua_config_expr("general:border_size", "3"), "hl.config({ general = { border_size = 3 } })");
+        assert_eq!(lua_config_expr("misc:font_family", "Sans"), "hl.config({ misc = { font_family = \"Sans\" } })");
+        assert_eq!(lua_config_expr("flat", "1"), "hl.config({ flat = 1 })");
+    }
+
+    #[test]
+    fn only_ok_counts_as_success() {
+        assert!(reply_ok("ok"));
+        assert!(reply_ok("ok\n"));
+        // The two replies that used to be mistaken for success.
+        assert!(!reply_ok("keyword can't work with non-legacy parsers. Use eval."));
+        assert!(!reply_ok("error: unknown config key 'nope.a'"));
+    }
     const CLIENTS: &str = r#"[
       {"address":"0x1","mapped":true,"hidden":false,"at":[10,10],"size":[800,600],"workspace":{"id":1,"name":"1"},"floating":false,"monitor":0,"class":"foot","title":"t","pid":1,"focusHistoryID":1},
       {"address":"0x2","mapped":true,"hidden":false,"at":[100,100],"size":[200,200],"workspace":{"id":1,"name":"1"},"floating":true,"monitor":0,"class":"x","title":"y","pid":2,"focusHistoryID":0},
