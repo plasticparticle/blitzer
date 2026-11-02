@@ -52,6 +52,8 @@ jobs:
         run: |
           sudo apt-get install -y --no-install-recommends libgtk-4-bin
           ./tests/editor-smoke.sh
+      - name: Installer (fake HOME, stubbed hyprctl/systemctl)
+        run: ./tests/install-test.sh
 
   # D-Bus surface under a private session bus. No compositor needed.
   dbus:

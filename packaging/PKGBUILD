@@ -76,7 +76,10 @@ package() {
   install -Dm755 scripts/blitzer-install "$pkgdir/usr/bin/blitzer-install"
   install -Dm755 scripts/omarchy-capture-screenshot "$pkgdir/usr/share/blitzer/compat/omarchy-capture-screenshot"
   install -Dm755 scripts/omarchy-capture-screenrecording "$pkgdir/usr/share/blitzer/compat/omarchy-capture-screenrecording"
-  install -Dm755 scripts/omarchy-capture-text-extraction "$pkgdir/usr/share/blitzer/compat/omarchy-capture-text-extraction"
+  install -Dm755 scripts/omarchy-capture-text "$pkgdir/usr/share/blitzer/compat/omarchy-capture-text"
+  # Omarchy 4 renamed the command; ship the old name too so a pre-4 install keeps working.
+  install -Dm755 scripts/omarchy-capture-text "$pkgdir/usr/share/blitzer/compat/omarchy-capture-text-extraction"
+  install -Dm644 scripts/bindings.lua "$pkgdir/usr/share/blitzer/bindings.lua"
   install -Dm644 scripts/omarchy-menu-extension.sh "$pkgdir/usr/share/blitzer/omarchy-menu-extension.sh"
   install -Dm644 scripts/bindings.conf "$pkgdir/usr/share/blitzer/bindings.conf"
   install -Dm644 scripts/waybar-module.jsonc "$pkgdir/usr/share/blitzer/waybar-module.jsonc"

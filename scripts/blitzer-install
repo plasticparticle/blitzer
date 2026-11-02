@@ -2,49 +2,85 @@
 # blitzer-install — omarchy-install style setup for blitzer.
 #
 #   blitzer-install            configure bindings, config, daemon
-#   blitzer-install --shim     additionally put omarchy-cmd-screenshot/-screenrecord shims in ~/.local/bin
+#   blitzer-install --shim     additionally put omarchy-capture-* shims in ~/.local/bin
 #   blitzer-install --remove   undo everything this script did
 #
-# It never edits files under ~/.local/share/omarchy (overwritten by omarchy-update).
+# It never edits files owned by the Omarchy package (/usr/share/omarchy), only
+# the user files Omarchy reserves for overrides.
+#
+# Omarchy 4 moved Hyprland's config from .conf to Lua: bindings live in
+# ~/.config/hypr/bindings.lua and environment variables are set with hl.env
+# rather than an envs.conf line. Both layouts are supported, chosen by
+# config_provider() below, so one package works on either version.
 set -euo pipefail
 
-BINDINGS="$HOME/.config/hypr/bindings.conf"
+HYPR_DIR="$HOME/.config/hypr"
+BINDINGS_LUA="$HYPR_DIR/bindings.lua"
+BINDINGS_CONF="$HYPR_DIR/bindings.conf"
+ENVS="$HYPR_DIR/envs.conf"
 CONFIG_DIR="$HOME/.config/blitzer"
 SHARE="${BLITZER_SHARE:-/usr/share/blitzer}"
 LOCAL_BIN="$HOME/.local/bin"
-BEGIN="# --- blitzer begin ---"
-END="# --- blitzer end ---"
-
-ENVS="$HOME/.config/hypr/envs.conf"
 MENU_EXT="$HOME/.config/omarchy/extensions/menu.sh"
 ENV_LINE="env = OMARCHY_SCREENSHOT_EDITOR,blitzer-editor  # blitzer"
-
-remove_env() {
-  [[ -f "$ENVS" ]] && sed -i '/# blitzer$/d' "$ENVS" || true
-}
-
-remove_menu_extension() {
-  [[ -f "$MENU_EXT" ]] || return 0
-  if grep -qF "$BEGIN" "$MENU_EXT"; then
-    sed -i "/^$BEGIN\$/,/^$END\$/d" "$MENU_EXT"
-    say "removed blitzer block from $MENU_EXT"
-  fi
-}
+SHIMS=(omarchy-capture-screenshot omarchy-capture-screenrecording omarchy-capture-text omarchy-capture-text-extraction)
 
 say() { printf '\033[1;34m→\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m!\033[0m %s\n' "$*" >&2; }
 
-remove_block() {
-  [[ -f "$BINDINGS" ]] || return 0
-  if grep -qF "$BEGIN" "$BINDINGS"; then
-    sed -i "/^$BEGIN\$/,/^$END\$/d" "$BINDINGS"
-    say "removed blitzer block from $BINDINGS"
+# `lua` on Omarchy 4+, `conf` before it. The file check works without a
+# running compositor (first install, chroot); systeminfo is the fallback.
+config_provider() {
+  if [[ -f "$HYPR_DIR/hyprland.lua" ]]; then
+    echo lua
+  elif hyprctl systeminfo 2>/dev/null | grep -qi 'configProvider: *lua'; then
+    echo lua
+  else
+    echo conf
   fi
 }
 
-if [[ "${1:-}" == "--remove" ]]; then
-  remove_block
-  rm -f "$LOCAL_BIN/omarchy-capture-screenshot" "$LOCAL_BIN/omarchy-capture-screenrecording" "$LOCAL_BIN/omarchy-capture-text-extraction"
+# Source file for a block, preferring the installed copy over the repo.
+asset() {
+  local name=$1
+  [[ -f "$SHARE/$name" ]] && { echo "$SHARE/$name"; return; }
+  echo "$(dirname "$0")/$name"
+}
+
+# Strips a previously written blitzer block. $1 file, $2 comment prefix.
+remove_block() {
+  local file=$1 prefix=$2
+  [[ -f "$file" ]] || return 0
+  grep -qF -e "$prefix --- blitzer begin ---" "$file" || return 0
+  sed -i "\%^$prefix --- blitzer begin ---\$%,\%^$prefix --- blitzer end ---\$%d" "$file"
+  say "removed blitzer block from $file"
+}
+
+# Appends the block between the markers of $1 (an asset) to $2.
+append_block() {
+  local src=$1 dest=$2 prefix=$3
+  mkdir -p "$(dirname "$dest")"
+  touch "$dest"
+  remove_block "$dest" "$prefix"
+  sed -n "\%^$prefix --- blitzer begin ---\$%,\%^$prefix --- blitzer end ---\$%p" "$src" >> "$dest"
+  say "added blitzer bindings to $dest"
+}
+
+remove_env() {
+  [[ -f "$ENVS" ]] || return 0
+  # Only the line this script wrote, not any line a user ended with "# blitzer".
+  grep -qxF -e "$ENV_LINE" "$ENVS" || return 0
+  grep -vxF -e "$ENV_LINE" "$ENVS" > "$ENVS.tmp" && mv "$ENVS.tmp" "$ENVS"
+  say "removed OMARCHY_SCREENSHOT_EDITOR from $ENVS"
+}
+
+remove_menu_extension() { remove_block "$MENU_EXT" "#"; }
+
+if [[ " $* " == *" --remove "* ]]; then
+  # Undo both layouts: the user may have been migrated to Lua since install.
+  remove_block "$BINDINGS_LUA" "--"
+  remove_block "$BINDINGS_CONF" "#"
+  for s in "${SHIMS[@]}"; do rm -f "${LOCAL_BIN:?}/$s"; done
   remove_env
   remove_menu_extension
   systemctl --user disable --now blitzer-daemon.service 2>/dev/null || true
@@ -62,22 +98,32 @@ if [[ ! -f "$CONFIG_DIR/config.toml" ]]; then
   say "wrote $CONFIG_DIR/config.toml"
 fi
 
-# 2. Hyprland bindings (user file, reserved for the user by Omarchy)
-mkdir -p "$(dirname "$BINDINGS")"
-touch "$BINDINGS"
-remove_block
-if [[ -f "$SHARE/bindings.conf" ]]; then
-  sed -n "/^$BEGIN\$/,/^$END\$/p" "$SHARE/bindings.conf" >> "$BINDINGS"
+# 2. Hyprland bindings, and the editor hook that rides along with them.
+#    Both are user files Omarchy loads after its own defaults.
+provider=$(config_provider)
+if [[ $provider == lua ]]; then
+  append_block "$(asset bindings.lua)" "$BINDINGS_LUA" "--"
+  remove_block "$BINDINGS_CONF" "#"   # left over from a pre-4 install
+  remove_env
+  say "set OMARCHY_SCREENSHOT_EDITOR=blitzer-editor via hl.env"
 else
-  sed -n "/^$BEGIN\$/,/^$END\$/p" "$(dirname "$0")/bindings.conf" >> "$BINDINGS"
+  append_block "$(asset bindings.conf)" "$BINDINGS_CONF" "#"
+  mkdir -p "$(dirname "$ENVS")"
+  touch "$ENVS"
+  remove_env
+  echo "$ENV_LINE" >> "$ENVS"
+  say "set OMARCHY_SCREENSHOT_EDITOR=blitzer-editor in $ENVS"
 fi
-say "added blitzer bindings to $BINDINGS"
 
-# 3. Optional PATH shims for scripts that call Omarchy's commands by name
-if [[ "${1:-}" == "--shim" ]]; then
+# 3. Optional PATH shims for scripts that call Omarchy's commands by name.
+#    omarchy-capture-text-extraction was renamed to omarchy-capture-text in
+#    Omarchy 4; install both so either name is covered.
+if [[ " $* " == *" --shim "* ]]; then
   mkdir -p "$LOCAL_BIN"
-  for s in omarchy-capture-screenshot omarchy-capture-screenrecording omarchy-capture-text-extraction; do
-    src="$SHARE/compat/$s"; [[ -f "$src" ]] || src="$(dirname "$0")/$s"
+  for s in "${SHIMS[@]}"; do
+    src=$(asset "compat/$s")
+    [[ -f "$src" ]] || src=$(asset "$s")
+    [[ -f "$src" ]] || continue
     install -m755 "$src" "$LOCAL_BIN/$s"
   done
   case ":$PATH:" in
@@ -86,31 +132,23 @@ if [[ "${1:-}" == "--shim" ]]; then
   esac
 fi
 
-# 3b. Make Omarchy's own screenshot flow open blitzer's editor (OMARCHY_SCREENSHOT_EDITOR hook)
-mkdir -p "$(dirname "$ENVS")"
-touch "$ENVS"
-remove_env
-echo "$ENV_LINE" >> "$ENVS"
-say "set OMARCHY_SCREENSHOT_EDITOR=blitzer-editor in $ENVS"
+# 4. omarchy-menu Capture submenu. Pre-4 Omarchy sourced a shell extension;
+#    Omarchy 4's menu is Quickshell and extends through
+#    ~/.config/omarchy/extensions/omarchy-menu.jsonc instead, which this
+#    script does not yet write.
+if [[ $provider == conf ]]; then
+  append_block "$(asset omarchy-menu-extension.sh)" "$MENU_EXT" "#"
+elif [[ -f "$HOME/.config/omarchy/extensions/omarchy-menu.jsonc" ]]; then
+  remove_menu_extension
+  warn "the Capture menu still runs Omarchy's own capture; add blitzer rows to ~/.config/omarchy/extensions/omarchy-menu.jsonc by hand"
+fi
 
-# 3c. omarchy-menu: Capture submenu drives blitzer (user extension hook, Omarchy-sanctioned)
-mkdir -p "$(dirname "$MENU_EXT")"
-touch "$MENU_EXT"
-remove_menu_extension
-{
-  echo "$BEGIN"
-  ext="$SHARE/omarchy-menu-extension.sh"; [[ -f "$ext" ]] || ext="$(dirname "$0")/omarchy-menu-extension.sh"
-  cat "$ext"
-  echo "$END"
-} >> "$MENU_EXT"
-say "added blitzer capture menu to $MENU_EXT"
-
-# 4. Daemon (optional; D-Bus activation also works without enabling it)
+# 5. Daemon (optional; D-Bus activation also works without enabling it)
 if systemctl --user list-unit-files blitzer-daemon.service >/dev/null 2>&1; then
   systemctl --user enable --now blitzer-daemon.service 2>/dev/null && say "enabled blitzer-daemon.service" || warn "could not enable blitzer-daemon.service (D-Bus activation still works)"
 fi
 
-# 5. Reload Hyprland and report
+# 6. Reload Hyprland and report
 hyprctl reload >/dev/null 2>&1 && say "hyprland reloaded" || true
 blitzer doctor || true
 say "done. PRINT now opens blitzer. Undo with: blitzer-install --remove"

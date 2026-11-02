@@ -1,0 +1,6 @@
+#!/bin/bash
+# Drop-in shim for Omarchy's OCR-to-clipboard command. Omarchy 4 renamed it
+# from omarchy-capture-text-extraction to omarchy-capture-text; blitzer-install
+# installs this file under both names.
+# Honours OMARCHY_OCR_LANGS like the original.
+exec blitzer ocr region --copy "$@"

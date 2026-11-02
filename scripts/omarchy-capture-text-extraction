@@ -1,4 +1,0 @@
-#!/bin/bash
-# Drop-in shim for Omarchy's omarchy-capture-text-extraction (OCR to clipboard).
-# Honours OMARCHY_OCR_LANGS like the original.
-exec blitzer ocr region --copy "$@"
