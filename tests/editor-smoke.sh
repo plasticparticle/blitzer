@@ -17,6 +17,10 @@ command -v gtk4-broadwayd >/dev/null || { echo "gtk4-broadwayd not installed —
 ROOT="$(mktemp -d)"
 export HOME="$ROOT/home" XDG_RUNTIME_DIR="$ROOT/run"
 mkdir -p "$HOME" "$XDG_RUNTIME_DIR"
+# Isolate every per-user location, not just HOME: desktop sessions export
+# XDG_*_HOME, and without this the test writes to the real history database.
+export XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share" XDG_CACHE_HOME="$HOME/.cache" XDG_STATE_HOME="$HOME/.local/state"
+unset XDG_PICTURES_DIR XDG_VIDEOS_DIR || true
 DISPLAY_NUM=${BLITZER_BROADWAY_DISPLAY:-7}
 
 PASS=0 FAIL=0

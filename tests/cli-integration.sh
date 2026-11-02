@@ -20,8 +20,17 @@ ROOT="$(mktemp -d)"
 trap 'rm -rf "$ROOT"' EXIT
 export HOME="$ROOT/home" XDG_RUNTIME_DIR="$ROOT/run"
 mkdir -p "$HOME" "$XDG_RUNTIME_DIR" "$ROOT/bin"
+# Isolate every per-user location, not just HOME: desktop sessions export
+# XDG_*_HOME, and without this the test writes to the real history database.
+export XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share" XDG_CACHE_HOME="$HOME/.cache" XDG_STATE_HOME="$HOME/.local/state"
+unset XDG_PICTURES_DIR XDG_VIDEOS_DIR || true
 export PATH="$ROOT/bin:$PATH"
 unset HYPRLAND_INSTANCE_SIGNATURE WAYLAND_DISPLAY OMARCHY_SCREENSHOT_DIR OMARCHY_SCREENRECORD_DIR || true
+# Pin the selector to the stubbed slurp. With the default `auto`, an installed
+# blitzer-overlay on PATH (e.g. /usr/bin from the package) is preferred, needs a
+# compositor, and every capture check fails.
+mkdir -p "$HOME/.config/blitzer"
+printf '[capture]\noverlay = "slurp"\n' > "$HOME/.config/blitzer/config.toml"
 
 PASS=0 FAIL=0
 ok()   { PASS=$((PASS+1)); printf '  \033[32mok\033[0m   %s\n' "$1"; }
@@ -170,8 +179,10 @@ check "menu entries"               "$("$BLITZER" menu-entries --json)" '"exec":"
 fails_with "bad mode → usage error" '"code":"usage"' "$BLITZER" capture nonsense --json
 exits 2 "usage exit code 2" "$BLITZER" capture nonsense
 rm -f "$ROOT/bin/slurp"
-fails_with "missing tool reported" '"code":"tool_missing"' "$BLITZER" capture region --json
-exits 4 "tool_missing exit code 4" "$BLITZER" capture region
+# Only the stubs on PATH: a slurp or blitzer-overlay installed on the host
+# would otherwise satisfy the lookup this checks for.
+fails_with "missing tool reported" '"code":"tool_missing"' env PATH="$ROOT/bin" "$BLITZER" capture region --json
+exits 4 "tool_missing exit code 4" env PATH="$ROOT/bin" "$BLITZER" capture region
 
 echo
 printf '%d passed, %d failed\n' "$PASS" "$FAIL"

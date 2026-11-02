@@ -7,6 +7,10 @@ BIN_DIR="$(cd "${1:-target/debug}" && pwd)"
 ROOT="$(mktemp -d)"
 export HOME="$ROOT/home" XDG_RUNTIME_DIR="$ROOT/run"
 mkdir -p "$HOME" "$XDG_RUNTIME_DIR" "$ROOT/bin"
+# Isolate every per-user location, not just HOME: desktop sessions export
+# XDG_*_HOME, and without this the test writes to the real history database.
+export XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share" XDG_CACHE_HOME="$HOME/.cache" XDG_STATE_HOME="$HOME/.local/state"
+unset XDG_PICTURES_DIR XDG_VIDEOS_DIR || true
 export PATH="$ROOT/bin:$PATH"
 
 PASS=0 FAIL=0
@@ -28,7 +32,9 @@ exit 0
 EOF
 chmod +x "$ROOT"/bin/*
 
-"$BIN_DIR/blitzer-daemon" > "$ROOT/daemon.log" 2>&1 &
+# Only the stubs on the daemon's PATH, so "Capture reports missing tool" holds
+# on a machine that has grim, slurp or blitzer-overlay installed.
+PATH="$ROOT/bin" "$BIN_DIR/blitzer-daemon" > "$ROOT/daemon.log" 2>&1 &
 DAEMON=$!
 trap 'kill $DAEMON 2>/dev/null; rm -rf "$ROOT"' EXIT
 for _ in $(seq 1 40); do bus status org.omarchy.Blitzer >/dev/null 2>&1 && break; sleep 0.25; done
