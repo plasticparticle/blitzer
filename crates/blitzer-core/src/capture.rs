@@ -521,7 +521,14 @@ fn run_post_actions(cfg: &Config, plan: &CapturePlan, result: &mut CaptureResult
             },
             PostAction::Notify => {
                 if plan.request.notify {
-                    crate::notify::notify(crate::NOTIFY_CAPTURED, Some(&plan.path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()), Some(&plan.path));
+                    let name = plan.path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+                    // Clicking it opens the editor, as Omarchy's own toast
+                    // does, unless the shot is not kept or already opening.
+                    if plan.persistent && !plan.request.actions.contains(&PostAction::Edit) {
+                        crate::notify::notify_action(crate::NOTIFY_CAPTURED, Some(&name), Some(&plan.path), &crate::notify::Action::edit(&plan.request.editor, &plan.path));
+                    } else {
+                        crate::notify::notify(crate::NOTIFY_CAPTURED, Some(&name), Some(&plan.path));
+                    }
                 }
             }
             PostAction::Edit => match open_editor(&plan.request.editor, &plan.path) {

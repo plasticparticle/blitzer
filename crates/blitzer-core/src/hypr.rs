@@ -63,6 +63,10 @@ pub struct Monitor {
     pub focused: bool,
     #[serde(default, rename = "activeWorkspace")]
     pub active_workspace: Workspace,
+    /// Logical pixels taken by bars and other exclusive layers, in
+    /// Hyprland's order: left, top, right, bottom.
+    #[serde(default)]
+    pub reserved: [i32; 4],
 }
 fn one() -> f64 {
     1.0
@@ -79,6 +83,13 @@ impl Monitor {
     pub fn rect(&self) -> Rect {
         let (w, h) = if self.transform % 2 == 1 { (self.height, self.width) } else { (self.width, self.height) };
         Rect::new(self.x, self.y, (w as f64 / self.scale).round() as i32, (h as f64 / self.scale).round() as i32)
+    }
+
+    /// The logical rectangle windows may occupy: `rect` minus `reserved`.
+    pub fn usable(&self) -> Rect {
+        let r = self.rect();
+        let [left, top, right, bottom] = self.reserved.map(|v| v.max(0));
+        Rect::new(r.x + left, r.y + top, (r.w - left - right).max(0), (r.h - top - bottom).max(0))
     }
 }
 
@@ -303,5 +314,14 @@ mod tests {
         assert_eq!(rects[0], Rect::new(10, 10, 800, 600));
         let w = window_at(&c, &m, 150, 150).unwrap();
         assert_eq!(w.address, "0x2", "floating window wins");
+    }
+
+    #[test]
+    fn usable_subtracts_the_bar() {
+        let m: Vec<Monitor> = serde_json::from_str(MONITORS).unwrap();
+        assert_eq!(m[0].usable(), m[0].rect(), "no reserved field: whole monitor");
+        let json = r#"[{"id":0,"name":"DP-1","width":2560,"height":1440,"x":0,"y":0,"scale":1,"reserved":[0,26,0,0]}]"#;
+        let m: Vec<Monitor> = serde_json::from_str(json).unwrap();
+        assert_eq!(m[0].usable(), Rect::new(0, 26, 2560, 1414));
     }
 }

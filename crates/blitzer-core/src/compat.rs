@@ -31,7 +31,15 @@ pub fn screenshot(cfg: &Config, args: &[String]) -> Result<CaptureRequest> {
     req.actions = match positional.get(1).copied().unwrap_or("slurp") {
         "copy" => vec![PostAction::Copy],
         "save" => vec![PostAction::Save],
-        _ => vec![PostAction::Save, PostAction::Copy, PostAction::Notify],
+        _ => {
+            let mut actions = vec![PostAction::Save, PostAction::Copy, PostAction::Notify];
+            // Omarchy only offers the editor from the notification; a
+            // config that lists `edit` opens it straight away.
+            if cfg.capture.actions.contains(&PostAction::Edit) {
+                actions.push(PostAction::Edit);
+            }
+            actions
+        }
     };
     if let Some(e) = editor.or_else(|| std::env::var("OMARCHY_SCREENSHOT_EDITOR").ok()) {
         req.editor = match e.as_str() {
@@ -101,6 +109,15 @@ mod tests {
         assert_eq!(r.actions, vec![PostAction::Save, PostAction::Copy, PostAction::Notify]);
         let r = screenshot(&cfg, &[]).unwrap();
         assert_eq!(r.mode, CaptureMode::Smart);
+    }
+    #[test]
+    fn edit_in_the_config_opens_the_editor_after_a_slurp_shot() {
+        let mut cfg = Config::default();
+        cfg.capture.actions.push(PostAction::Edit);
+        let r = screenshot(&cfg, &["region".into()]).unwrap();
+        assert_eq!(r.actions, vec![PostAction::Save, PostAction::Copy, PostAction::Notify, PostAction::Edit]);
+        // copy/save stay exactly what Omarchy does.
+        assert_eq!(screenshot(&cfg, &["region".into(), "copy".into()]).unwrap().actions, vec![PostAction::Copy]);
     }
     #[test]
     fn maps_legacy_screenshot_args() {

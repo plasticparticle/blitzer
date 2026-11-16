@@ -6,6 +6,7 @@
 
 mod canvas;
 mod panel;
+mod sizing;
 mod state;
 mod templates;
 mod window;

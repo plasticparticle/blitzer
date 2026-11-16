@@ -49,6 +49,25 @@ fn style() -> Style {
     })
 }
 
+/// A button on the notification. Clicking the card runs it too.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Action {
+    pub label: String,
+    /// The program and its fixed words.
+    pub argv: Vec<String>,
+    /// Data appended to `argv` (a file path). Omarchy 4 keeps it apart from
+    /// the words so it can never be read as an option of its own.
+    pub with: Vec<String>,
+}
+
+impl Action {
+    /// "Edit": `blitzer edit --editor <editor> <file>`.
+    pub fn edit(editor: &str, file: &Path) -> Action {
+        let blitzer = std::env::current_exe().ok().filter(|p| p.file_name().is_some_and(|n| n == "blitzer")).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| "blitzer".into());
+        Action { label: "Edit".into(), argv: vec![blitzer, "edit".into(), "--editor".into(), editor.to_string()], with: vec![file.to_string_lossy().into_owned()] }
+    }
+}
+
 fn omarchy_args(style: Style, glyph: &str, headline: &str, body: Option<&str>, image: Option<&Path>) -> Vec<String> {
     let mut a: Vec<String> = Vec::new();
     match style {
@@ -92,6 +111,64 @@ fn notify_send_args(glyph: &str, headline: &str, body: Option<&str>, image: Opti
 /// Fire-and-forget notification.
 pub fn notify(summary: &str, body: Option<&str>, image: Option<&Path>) {
     notify_glyph(GLYPH_CAMERA, summary, body, image)
+}
+
+/// Fire-and-forget notification whose click (and button) runs `action`.
+///
+/// Omarchy 4's notifier stores the action in the notification and runs it
+/// itself, so this returns at once. `notify-send` (and the pre-4 wrapper,
+/// which forwarded its options) only reports the click to a process that
+/// waits for it, so that case waits in a detached `sh`, as Omarchy's own
+/// pre-4 screenshot script did.
+pub fn notify_action(headline: &str, body: Option<&str>, image: Option<&Path>, action: &Action) {
+    let Some((bin, args)) = command_for(GLYPH_CAMERA, headline, body, image) else { return };
+    let mut cmd = if bin == BIN && style() == Style::Modern {
+        let mut c = Command::new(bin);
+        c.args(&args).args(modern_action_args(action));
+        c
+    } else {
+        waiting_command(bin, &args, action)
+    };
+    log::debug!("notify: {cmd:?}");
+    let _ = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+}
+
+/// `--action <label> <words…> --with <data…>`; it has to come last.
+fn modern_action_args(action: &Action) -> Vec<String> {
+    let mut a = vec!["--action".to_string(), action.label.clone()];
+    a.extend(action.argv.iter().cloned());
+    if !action.with.is_empty() {
+        a.push("--with".into());
+        a.extend(action.with.iter().cloned());
+    }
+    a
+}
+
+/// The `sh` that shows the notification with a default action, waits for it,
+/// and runs the action when it was clicked. Every value travels as an
+/// argument: `$1` is the number of action words, then the action, then the
+/// notifier's argv. `eval` only ever sees `"${N}"` references built here,
+/// never the values themselves.
+const WAIT_SCRIPT: &str = r#"k=$1; shift
+act=""; i=1; while [ "$i" -le "$k" ]; do act="$act \"\${$i}\""; i=$((i+1)); done
+cmd=""; while [ "$i" -le "$#" ]; do cmd="$cmd \"\${$i}\""; i=$((i+1)); done
+r=$(eval "$cmd -A default=Edit") || exit 0
+[ "$r" = default ] || exit 0
+eval "exec $act""#;
+
+fn waiting_args(bin: &str, args: &[String], action: &Action) -> Vec<String> {
+    let words: Vec<String> = action.argv.iter().chain(&action.with).cloned().collect();
+    let mut a = vec!["-c".to_string(), WAIT_SCRIPT.to_string(), "sh".into(), words.len().to_string()];
+    a.extend(words);
+    a.push(bin.to_string());
+    a.extend(args.iter().cloned());
+    a
+}
+
+fn waiting_command(bin: &str, args: &[String], action: &Action) -> Command {
+    let mut c = Command::new("sh");
+    c.args(waiting_args(bin, args, action));
+    c
 }
 
 pub fn notify_glyph(glyph: &str, headline: &str, body: Option<&str>, image: Option<&Path>) {
@@ -163,5 +240,29 @@ mod tests {
     fn notify_send_folds_the_glyph_into_the_summary() {
         let a = notify_send_args("G", "Geblitzt.", None, None);
         assert_eq!(a, ["-a", "blitzer", "-t", "5000", "G    Geblitzt."]);
+    }
+
+    fn action() -> Action {
+        Action { label: "Edit".into(), argv: vec!["printf".into(), "%s|".into(), "a b".into(), "$(echo no)".into()], with: vec!["/tmp/it's here.png".into()] }
+    }
+
+    #[test]
+    fn modern_action_goes_last_with_the_file_after_with() {
+        let a = modern_action_args(&Action::edit("internal", Path::new("/p/shot.png")));
+        assert_eq!(a[..2], ["--action", "Edit"]);
+        assert_eq!(a[3..], ["edit", "--editor", "internal", "--with", "/p/shot.png"]);
+    }
+
+    /// The legacy path really waits, runs the action only on "default", and
+    /// passes every value through untouched.
+    #[test]
+    fn waiting_script_runs_the_action_when_clicked() {
+        let run = |reply: &str| {
+            let notifier = ["-c".to_string(), format!("echo {reply}"), "n".into()];
+            let out = Command::new("sh").args(waiting_args("sh", &notifier, &action())).output().unwrap();
+            String::from_utf8(out.stdout).unwrap()
+        };
+        assert_eq!(run("default"), "a b|$(echo no)|/tmp/it's here.png|");
+        assert_eq!(run("dismissed"), "");
     }
 }

@@ -53,7 +53,12 @@ pub fn build(app: &adw::Application, state: EditorState, source_changed: bool) -
     let state = Rc::new(RefCell::new(state));
 
     let window = adw::ApplicationWindow::new(app);
-    window.set_default_size(1200, 800);
+    let image = {
+        let st = state.borrow();
+        (st.doc.source.width, st.doc.source.height)
+    };
+    let (w, h) = crate::sizing::initial_size(image, crate::sizing::current_screen());
+    window.set_default_size(w, h);
 
     let header = adw::HeaderBar::new();
     let title = adw::WindowTitle::new("blitzer", "");
