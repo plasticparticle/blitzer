@@ -168,6 +168,14 @@ impl Tool {
     pub fn is_click(self) -> bool {
         matches!(self, Tool::Text | Tool::Step)
     }
+
+    /// Tools for which pressing on one of their own layers grabs it instead
+    /// of drawing a new one: the ones whose layers are solid areas (a lens,
+    /// a blurred patch) or point-like (text, steps), where drawing on top of
+    /// one of the same kind is almost never meant.
+    pub fn grabs_own_kind(self) -> bool {
+        matches!(self, Tool::Text | Tool::Bubble | Tool::Step | Tool::Magnify | Tool::Blur | Tool::Pixelate | Tool::FillRemove | Tool::Spotlight)
+    }
 }
 
 /// Result of resolving the command-line file into a document.
@@ -551,9 +559,10 @@ impl EditorState {
     }
 
     /// Decides what a press at (x, y) does with the current tool. Select
-    /// moves whatever it hits; Text and Step move an existing text / step
-    /// under the pointer instead of placing a new one, so placed text can be
-    /// dragged without switching tools.
+    /// moves whatever it hits; the tools that [`Tool::grabs_own_kind`] move
+    /// an existing layer of theirs under the pointer instead of drawing a new
+    /// one, so a lens or text just placed can be dragged without switching
+    /// tools.
     pub fn press(&mut self, x: f32, y: f32) -> Press {
         // The selected layer's handles win over every tool, so a shape just
         // drawn can be resized without switching to Select.
@@ -566,7 +575,7 @@ impl EditorState {
                 true => Press::Move(self.selected.clone().expect("selected above")),
                 false => Press::Nothing,
             },
-            Tool::Text | Tool::Bubble | Tool::Step => match self.hit_where(x, y, own_kind(self.tool)) {
+            t if t.grabs_own_kind() => match self.hit_where(x, y, own_kind(t)) {
                 Some(id) => {
                     self.select(Some(id.clone()));
                     Press::Move(id)
@@ -1089,6 +1098,24 @@ mod tests {
         assert_eq!(Tool::for_shape(&moved), Some(Tool::Bubble));
     }
 
+    /// The bug: with the Magnifier active, dragging the lens just made drew
+    /// a second lens instead of moving it.
+    #[test]
+    fn area_tools_grab_their_own_layers() {
+        let (_dir, mut st) = state();
+        st.tool = Tool::Magnify;
+        let layer = st.place(Tool::Magnify, Geometry::Rect(RectF::new(10.0, 10.0, 60.0, 40.0))).unwrap();
+        st.push_layer(layer);
+        let id = st.selected.clone().unwrap();
+        assert_eq!(st.press(40.0, 30.0), Press::Move(id.clone()), "inside the lens just made");
+        st.select(None);
+        assert_eq!(st.press(40.0, 30.0), Press::Move(id.clone()), "and any lens later");
+        assert_eq!(st.selected.as_deref(), Some(id.as_str()), "grabbing selects, so the handles show");
+        assert_eq!(st.press(150.0, 90.0), Press::Draw, "outside one, the tool draws");
+        st.tool = Tool::Rect;
+        assert_eq!(st.press(40.0, 30.0), Press::Draw, "other tools still draw over it");
+    }
+
     /// The bug: with a drawing tool active, dragging a corner of the shape
     /// just drawn started a new shape instead of resizing it.
     #[test]
@@ -1100,7 +1127,7 @@ mod tests {
         st.push_layer(layer);
         let id = st.selected.clone().unwrap();
         assert_eq!(st.press(51.0, 41.0), Press::Resize(id.clone(), Handle::Corner(3)), "bottom-right corner");
-        assert_eq!(st.press(30.0, 25.0), Press::Draw, "inside the shape the tool still draws");
+        assert_eq!(st.press(30.0, 25.0), Press::Move(id.clone()), "inside the lens grabs it to move");
         let orig = st.doc.get(&id).unwrap().shape.clone();
         st.resize_selected(&orig, Handle::Corner(3), [90.0, 70.0]);
         assert!(matches!(st.doc.get(&id).unwrap().shape, Shape::Magnify { rect, .. } if rect == RectF::new(10.0, 10.0, 80.0, 60.0)));
