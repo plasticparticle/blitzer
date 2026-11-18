@@ -354,14 +354,18 @@ never destructive; export flattens.
 
 Layer kinds (Tier 2): `rect`, `ellipse`, `line`, `arrow`, `freehand`,
 `highlighter`, `text`, `callout`, `step`, `blur`, `pixelate`, `fill-remove`,
-`image`, `spotlight`. Unknown kinds are preserved verbatim on load/save
+`image`, `spotlight`, `magnify`. Unknown kinds are preserved verbatim on load/save
 (forward compatibility) and skipped by the renderer with a warning.
 
 `outline` and `shadow` are optional on every layer and apply to vector kinds
 (not to `blur`, `pixelate`, `fill-remove`, `spotlight`, `image` or the
 multiply-blended `highlighter`). The renderer draws the shape alone, grows the
 outline from its silhouette with a Euclidean distance transform, casts the
-shadow of shape plus outline, and composites the three. Absent fields and
+shadow of shape plus outline, and composites the three. `magnify` (a square
+or circular lens showing the middle `1/zoom` of its rect enlarged in place,
+with a `border` stroke) takes them too: it reads the pixels beneath it, so the
+renderer copies that patch out before drawing and hands it to the shape
+whether it is drawn in place or on the silhouette pixmap. Absent fields and
 `head_size` 1 are omitted when saving, so older files are unchanged.
 
 Why sidecar rather than a PNG `iTXt` chunk: a PNG that *looks* unannotated in
@@ -419,6 +423,7 @@ with stated limits; **rejected** = not built, with the reason.
 | Blur / pixelate redaction | native | box-blur ×3 (≈ Gaussian) and block average, applied to the source region. |
 | Crop, border, shadow, padding, rounded corners, background | native | canvas properties. |
 | Spotlight / dim outside region | native | `spotlight` layer. |
+| Magnifier (square or circle lens, zoom, border colour, drop shadow) | native | `magnify` layer; the shadow is the layer's own. |
 | Magnify | degraded | `image` layer with scaled crop of source (no lens outline). |
 | Smart eraser / "Simplify" | native (basic) | `fill-remove`: fills region with median colour sampled from its edges. Not content-aware inpainting. |
 | Smart move (move elements, backfill) | rejected | Requires inpainting; no local model in scope. |
@@ -506,7 +511,7 @@ encoding. The per-crate READMEs of `blitzer-overlay`, `blitzer-pin`,
 | `blitzer` CLI — every verb with `--json` and `--dry-run` | done, integration-tested |
 | `blitzer-daemon` — `org.omarchy.Blitzer` with Capture/Record/History/Pin | done, integration-tested |
 | `blitzer-overlay` — sctk layer-shell selection: frozen frame, window snapping, hover highlight, keyboard nudging, size label, multi-output | compiles; **runtime untested** (no compositor here) |
-| `blitzer-editor` — GTK4/libadwaita: 14 tools, undo/redo, crop, zoom, `.blitz` save, PNG export, clipboard, theme-derived styling | headless export and window construction verified (see §8); **interaction untested** (no display here) |
+| `blitzer-editor` — GTK4/libadwaita: 15 tools, undo/redo, crop, zoom, `.blitz` save, PNG export, clipboard, theme-derived styling | headless export and window construction verified (see §8); **interaction untested** (no display here) |
 | `blitzer-pin` — floating always-on-top preview, drag, zoom, copy, open | compiles; **runtime untested** |
 | `blitzer-cam` — webcam picture-in-picture as a layer-shell surface, v4l2 via raw ioctl | compiles, 24 unit tests (ioctl numbers and struct layouts re-derived from `videodev2.h`, YUYV conversion, device selection); **runtime untested** — no camera and no loadable `vivid` driver here. YUYV only; falls back to Omarchy's own `ffplay` window otherwise |
 | `ocr`, `redact`, `scroll` | behind Cargo features. OCR, PII detection and browser full-page capture are complete; generic scrolling capture is experimental and refuses to run unless enabled in the config |

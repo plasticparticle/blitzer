@@ -12,7 +12,7 @@ use crate::state::{contrast_text, Target, Tool};
 use crate::templates::LineStyle;
 use crate::window::Ui;
 use adw::prelude::*;
-use blitzer_annotate::{ArrowHead, Color, Font, Layer, Outline, SampleMode, Shadow, Shape, TextBox};
+use blitzer_annotate::{ArrowHead, Color, Font, Layer, LensShape, Outline, SampleMode, Shadow, Shape, TextBox, ZOOM_RANGE};
 use gtk::glib::translate::IntoGlib;
 use gtk::{glib, pango};
 use gtk4 as gtk;
@@ -205,6 +205,22 @@ fn fill_main(group: &adw::PreferencesGroup, ui: &Weak<Ui>, layer: &Layer) {
                     *radius = v as f32;
                 }
             }));
+        }
+        Shape::Magnify { lens, zoom, border, .. } => {
+            let shapes = [LensShape::Square, LensShape::Circle];
+            let current = shapes.iter().position(|s| s == lens).unwrap_or(0) as u32;
+            group.add(&combo("Shape", &["Square", "Circle"], current, ui, "lens", move |l, i| {
+                if let Shape::Magnify { lens, .. } = &mut l.shape {
+                    *lens = shapes[i as usize];
+                }
+            }));
+            group.add(&spin("Zoom", Some("Magnification of the marked area"), (ZOOM_RANGE.0 as f64, ZOOM_RANGE.1 as f64, 0.25, 2), *zoom as f64, ui, "zoom", |l, v| {
+                if let Shape::Magnify { zoom, .. } = &mut l.shape {
+                    *zoom = v as f32;
+                }
+            }));
+            add_color(group, ui, &swatches, "Border color", border.color, |l, c| with_stroke(l, |s| s.color = c));
+            group.add(&spin("Border width", None, (0.0, 30.0, 1.0, 0), border.width as f64, ui, "width", |l, v| with_stroke(l, |s| s.width = v as f32)));
         }
         Shape::Callout { .. } | Shape::Image { .. } => {}
     }
@@ -441,7 +457,13 @@ fn commit(ui: &Weak<Ui>, field: &'static str, apply: impl Fn(&mut Layer)) {
 }
 
 fn with_stroke(l: &mut Layer, f: impl FnOnce(&mut blitzer_annotate::Stroke)) {
-    if let Shape::Arrow { stroke, .. } | Shape::Line { stroke, .. } | Shape::Rect { stroke, .. } | Shape::Ellipse { stroke, .. } | Shape::Freehand { stroke, .. } = &mut l.shape {
+    if let Shape::Arrow { stroke, .. }
+    | Shape::Line { stroke, .. }
+    | Shape::Rect { stroke, .. }
+    | Shape::Ellipse { stroke, .. }
+    | Shape::Freehand { stroke, .. }
+    | Shape::Magnify { border: stroke, .. } = &mut l.shape
+    {
         f(stroke);
     }
 }

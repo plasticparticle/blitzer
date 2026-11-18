@@ -65,7 +65,7 @@ export flattens. Reopen a `.blitz` weeks later and move the arrow.
 
 Tools: arrow, line, rectangle, ellipse, freehand, highlighter, text with
 background box, callout, auto-numbered step markers, blur and pixelate
-redaction, sampled fill-remove, spotlight, crop, border, shadow, padding.
+redaction, sampled fill-remove, spotlight, magnifier lens, crop, border, shadow, padding.
 
 ## Architecture
 

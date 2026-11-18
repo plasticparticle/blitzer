@@ -5,7 +5,7 @@
 use crate::state::{core_color, EditorState, Press, Tool};
 use crate::templates::Geometry;
 use crate::window::Ui;
-use blitzer_annotate::{Color, RectF, Shape};
+use blitzer_annotate::{Color, LensShape, RectF, Shape};
 use gtk::prelude::*;
 use gtk::{cairo, gdk, glib};
 use gtk4 as gtk;
@@ -525,6 +525,16 @@ fn draw_preview(cr: &cairo::Context, shape: &Shape, tx: &dyn Fn(f32) -> f64, ty:
             cr.set_line_width(1.0);
             cr.set_dash(&[4.0, 3.0], 0.0);
             cr.set_source_rgba(1.0, 1.0, 1.0, 0.9);
+            let _ = cr.stroke();
+        }
+        Shape::Magnify { rect, lens, border, .. } => {
+            let (x, y, w, h) = (tx(rect.x), ty(rect.y), rect.w as f64 * zoom, rect.h as f64 * zoom);
+            match lens {
+                LensShape::Square => cr.rectangle(x, y, w, h),
+                LensShape::Circle => ellipse_path(cr, x, y, w, h),
+            }
+            set_color(cr, border.color, 1.0);
+            cr.set_line_width((border.width as f64 * zoom).max(1.0));
             let _ = cr.stroke();
         }
         Shape::Text { .. } | Shape::Callout { .. } | Shape::Step { .. } | Shape::Image { .. } => {}

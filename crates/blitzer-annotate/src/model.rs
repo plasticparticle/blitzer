@@ -189,6 +189,15 @@ pub enum SampleMode {
     Color,
 }
 
+/// Outline of a magnifier lens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum LensShape {
+    #[default]
+    Square,
+    Circle,
+}
+
 /// One annotation. Coordinates are source-image pixels, independent of crop.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
@@ -301,6 +310,17 @@ pub enum Shape {
         #[serde(default)]
         radius: f32,
     },
+    /// A lens over `rect` showing the middle of that area enlarged `zoom`
+    /// times, so the marked spot appears magnified in place.
+    Magnify {
+        rect: RectF,
+        #[serde(default)]
+        lens: LensShape,
+        #[serde(default = "default_zoom")]
+        zoom: f32,
+        #[serde(default = "default_lens_border")]
+        border: Stroke,
+    },
 }
 
 fn default_hl_color() -> Color {
@@ -326,6 +346,14 @@ fn default_blur_radius() -> u32 {
 }
 fn default_block() -> u32 {
     12
+}
+fn default_zoom() -> f32 {
+    2.0
+}
+/// Zoom range the renderer honours.
+pub const ZOOM_RANGE: (f32, f32) = (1.0, 16.0);
+fn default_lens_border() -> Stroke {
+    Stroke::new(Color::WHITE, 4.0)
 }
 fn default_dim() -> Color {
     Color::rgba(0, 0, 0, 0x99)
@@ -588,6 +616,7 @@ impl Shape {
             Shape::Callout { rect, tail, .. } => rect.union(&RectF::new(tail[0], tail[1], 0.0, 0.0)),
             Shape::Step { at, size, .. } => RectF::new(at[0] - size / 2.0, at[1] - size / 2.0, *size, *size),
             Shape::Blur { rect, .. } | Shape::Pixelate { rect, .. } | Shape::FillRemove { rect, .. } | Shape::Image { rect, .. } | Shape::Spotlight { rect, .. } => *rect,
+            Shape::Magnify { rect, border, .. } => rect.inflate(border.width.max(0.0) / 2.0),
         }
     }
 
@@ -603,7 +632,8 @@ impl Shape {
             | Shape::Pixelate { rect, .. }
             | Shape::FillRemove { rect, .. }
             | Shape::Image { rect, .. }
-            | Shape::Spotlight { rect, .. } => rect.translate(dx, dy),
+            | Shape::Spotlight { rect, .. }
+            | Shape::Magnify { rect, .. } => rect.translate(dx, dy),
             Shape::Line { from, to, .. } | Shape::Arrow { from, to, .. } => {
                 mv(from);
                 mv(to);
@@ -645,6 +675,7 @@ impl Shape {
             Shape::FillRemove { .. } => "fill-remove",
             Shape::Image { .. } => "image",
             Shape::Spotlight { .. } => "spotlight",
+            Shape::Magnify { .. } => "magnify",
         }
     }
 }
@@ -700,6 +731,18 @@ mod tests {
         let back: Layer = serde_json::from_value(serde_json::to_value(&styled).unwrap()).unwrap();
         assert_eq!(back, styled);
         assert_eq!(styled.bounds().x, l.bounds().x - 4.0, "outline widens the bounds");
+    }
+    #[test]
+    fn magnify_defaults_and_roundtrips() {
+        let l: Layer = serde_json::from_str(r##"{"id":"l1","kind":"magnify","rect":{"x":10,"y":20,"w":100,"h":80}}"##).unwrap();
+        let Shape::Magnify { lens, zoom, border, .. } = &l.shape else { panic!("{:?}", l.shape) };
+        assert_eq!((*lens, *zoom, border.width), (LensShape::Square, 2.0, 4.0));
+        assert!(l.shape.supports_style(), "the drop shadow is the layer's own");
+        assert_eq!(l.bounds(), RectF::new(8.0, 18.0, 104.0, 84.0), "border straddles the edge");
+        let back: Layer = serde_json::from_value(serde_json::to_value(&l).unwrap()).unwrap();
+        assert_eq!(back, l);
+        let circle: Layer = serde_json::from_str(r##"{"id":"l2","kind":"magnify","rect":{"x":0,"y":0,"w":1,"h":1},"lens":"circle","zoom":3}"##).unwrap();
+        assert!(matches!(circle.shape, Shape::Magnify { lens: LensShape::Circle, zoom, .. } if zoom == 3.0));
     }
     #[test]
     fn bounds_and_hit() {

@@ -73,6 +73,19 @@ pub fn build(app: &adw::Application, state: EditorState, source_changed: bool) -
         theme.add_resource_path(ICON_RESOURCE_PATH);
     }
     let has_icon = |name: &str| icons.as_ref().map(|t| t.has_icon(name)).unwrap_or(false);
+
+    // ----- far left: copy, set apart from the tools ----------------------
+    let copy_btn = if has_icon("edit-copy-symbolic") { gtk::Button::from_icon_name("edit-copy-symbolic") } else { gtk::Button::with_label("Copy") };
+    copy_btn.set_tooltip_text(Some("Copy to clipboard (Ctrl+C)"));
+    copy_btn.set_action_name(Some("win.copy"));
+    header.pack_start(&copy_btn);
+    let copy_sep = gtk::Separator::new(gtk::Orientation::Vertical);
+    copy_sep.set_margin_start(4);
+    copy_sep.set_margin_end(4);
+    copy_sep.set_margin_top(8);
+    copy_sep.set_margin_bottom(8);
+    header.pack_start(&copy_sep);
+
     let mut tool_buttons = Vec::new();
     let mut group: Option<gtk::ToggleButton> = None;
     for tool in Tool::ALL {

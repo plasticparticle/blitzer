@@ -5,7 +5,7 @@
 //! Templates persist across sessions in `$XDG_DATA_HOME/blitzer/editor-tools.json`.
 
 use crate::state::{contrast_text, Tool};
-use blitzer_annotate::{ArrowHead, Color, Font, Layer, RectF, SampleMode, Shape, Stroke, TextBox};
+use blitzer_annotate::{ArrowHead, Color, Font, Layer, LensShape, RectF, SampleMode, Shadow, Shape, Stroke, TextBox};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -84,6 +84,10 @@ impl Templates {
         put(Tool::Pixelate, Shape::Pixelate { rect: origin, block: 12 });
         put(Tool::FillRemove, Shape::FillRemove { rect: origin, sample: SampleMode::Edges, color: None });
         put(Tool::Spotlight, Shape::Spotlight { rect: origin, dim: Color::rgba(0, 0, 0, 0x99), radius: 0.0 });
+        // A lens lifts off the page: drop shadow on from the start.
+        let mut lens = Layer::new(Shape::Magnify { rect: origin, lens: LensShape::Square, zoom: 2.0, border: Stroke::new(Color::WHITE, 4.0) });
+        lens.shadow = Some(Shadow { blur: 12, offset: [0.0, 6.0], color: Color::rgba(0, 0, 0, 0x99) });
+        layers.insert(Tool::Magnify, lens);
         Templates { layers }
     }
 
@@ -102,7 +106,13 @@ impl Templates {
         let mut layer = self.layers.get(&tool)?.clone();
         match (&mut layer.shape, geometry) {
             (
-                Shape::Rect { rect, .. } | Shape::Ellipse { rect, .. } | Shape::Blur { rect, .. } | Shape::Pixelate { rect, .. } | Shape::FillRemove { rect, .. } | Shape::Spotlight { rect, .. },
+                Shape::Rect { rect, .. }
+                | Shape::Ellipse { rect, .. }
+                | Shape::Blur { rect, .. }
+                | Shape::Pixelate { rect, .. }
+                | Shape::FillRemove { rect, .. }
+                | Shape::Spotlight { rect, .. }
+                | Shape::Magnify { rect, .. },
                 Geometry::Rect(r),
             ) => *rect = r,
             (Shape::Line { from, to, .. } | Shape::Arrow { from, to, .. }, Geometry::Line(a, b)) => {
@@ -157,6 +167,13 @@ mod tests {
         assert!(matches!(layer.shape, Shape::Arrow { from: [1.0, 2.0], to: [3.0, 4.0], .. }));
         assert!(t.build(Tool::Arrow, Geometry::At([0.0, 0.0])).is_none(), "geometry must match the shape");
         assert!(t.build(Tool::Select, Geometry::At([0.0, 0.0])).is_none());
+    }
+
+    #[test]
+    fn the_magnifier_draws_a_shadowed_lens() {
+        let layer = templates().build(Tool::Magnify, Geometry::Rect(RectF::new(1.0, 2.0, 30.0, 40.0))).unwrap();
+        assert!(layer.shadow.is_some(), "drop shadow on by default");
+        assert!(matches!(layer.shape, Shape::Magnify { rect, zoom, .. } if rect == RectF::new(1.0, 2.0, 30.0, 40.0) && zoom == 2.0));
     }
 
     #[test]

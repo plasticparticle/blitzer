@@ -114,22 +114,46 @@ fn resolve_image(path: &Path, opts: &RenderOptions) -> Option<Pixmap> {
     Pixmap::load_png(&p).ok()
 }
 
+/// Pixels a shape reads from what is already drawn (the magnifier's view),
+/// copied out before it draws. `origin` is where the patch's top-left pixel
+/// sits in the shape's coordinates.
+#[derive(Clone, Copy)]
+struct Patch<'a> {
+    pixels: &'a Pixmap,
+    origin: [f32; 2],
+}
+
+/// The area a magnifier enlarges: the middle `1 / zoom` of its rect, plus a
+/// pixel of context for filtering, clamped to the image.
+fn magnify_patch(pm: &Pixmap, shape: &Shape) -> Option<(Pixmap, [f32; 2])> {
+    let Shape::Magnify { rect, zoom, .. } = shape else { return None };
+    let z = zoom.clamp(ZOOM_RANGE.0, ZOOM_RANGE.1);
+    let (cx, cy) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+    let view = RectF::new(cx - rect.w / (2.0 * z), cy - rect.h / (2.0 * z), rect.w / z, rect.h / z).inflate(2.0);
+    let (x, y, w, h) = view.clamp_to(pm.width(), pm.height())?;
+    let mut patch = Pixmap::new(w, h)?;
+    patch.draw_pixmap(-(x as i32), -(y as i32), pm.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+    Some((patch, [x as f32, y as f32]))
+}
+
 /// Draws one layer onto the working pixmap (source coordinates), including
 /// its outline and drop shadow.
 pub fn draw_layer(pm: &mut Pixmap, layer: &Layer, opts: &RenderOptions) {
+    let patch = magnify_patch(pm, &layer.shape);
+    let patch = patch.as_ref().map(|(pixels, origin)| Patch { pixels, origin: *origin });
     let outline = layer.outline.as_ref().filter(|o| o.width > 0.0);
     if !layer.shape.supports_style() || (outline.is_none() && layer.shadow.is_none()) {
-        draw_shape(pm, &layer.shape, opts);
+        draw_shape(pm, &layer.shape, opts, patch);
         return;
     }
-    draw_styled(pm, &layer.shape, outline, layer.shadow.as_ref(), opts);
+    draw_styled(pm, &layer.shape, outline, layer.shadow.as_ref(), opts, patch);
 }
 
 /// Renders the shape on its own transparent pixmap, grows an outline around
 /// that silhouette, casts the shadow of both, and composites shadow → outline
 /// → shape. Working from the silhouette keeps the look identical for every
 /// kind of layer, text included.
-fn draw_styled(pm: &mut Pixmap, shape: &Shape, outline: Option<&Outline>, shadow: Option<&Shadow>, opts: &RenderOptions) {
+fn draw_styled(pm: &mut Pixmap, shape: &Shape, outline: Option<&Outline>, shadow: Option<&Shadow>, opts: &RenderOptions, patch: Option<Patch>) {
     let outline_w = outline.map(|o| o.width).unwrap_or(0.0);
     let (blur, offset) = shadow.map(|s| (s.blur, s.offset)).unwrap_or((0, [0.0, 0.0]));
     // Three box passes of radius ceil(blur / 1.7) spread about three radii.
@@ -142,12 +166,13 @@ fn draw_styled(pm: &mut Pixmap, shape: &Shape, outline: Option<&Outline>, shadow
     let x1 = (b.right() + margin).ceil().min(pm.width() as f32 + reach.ceil());
     let y1 = (b.bottom() + margin).ceil().min(pm.height() as f32 + reach.ceil());
     let Some(mut silhouette) = (x1 > x0 && y1 > y0).then(|| Pixmap::new((x1 - x0) as u32, (y1 - y0) as u32)).flatten() else {
-        draw_shape(pm, shape, opts);
+        draw_shape(pm, shape, opts, patch);
         return;
     };
     let mut local = shape.clone();
     local.translate(-x0, -y0);
-    draw_shape(&mut silhouette, &local, opts);
+    let local_patch = patch.map(|p| Patch { origin: [p.origin[0] - x0, p.origin[1] - y0], ..p });
+    draw_shape(&mut silhouette, &local, opts, local_patch);
 
     let styled = match outline {
         Some(o) => {
@@ -165,7 +190,7 @@ fn draw_styled(pm: &mut Pixmap, shape: &Shape, outline: Option<&Outline>, shadow
 }
 
 /// Draws the bare shape, without layer style.
-fn draw_shape(pm: &mut Pixmap, shape: &Shape, opts: &RenderOptions) {
+fn draw_shape(pm: &mut Pixmap, shape: &Shape, opts: &RenderOptions, patch: Option<Patch>) {
     let id = Transform::identity();
     match shape {
         Shape::Rect { rect, stroke, fill, radius } => {
@@ -315,6 +340,26 @@ fn draw_shape(pm: &mut Pixmap, shape: &Shape, opts: &RenderOptions) {
                 pm.fill_path(&path, &paint_fill(*dim), FillRule::EvenOdd, id, None);
             }
         }
+        Shape::Magnify { rect, lens, zoom, border } => {
+            let path = match lens {
+                LensShape::Square => rect.to_skia().map(PathBuilder::from_rect),
+                LensShape::Circle => rect.to_skia().and_then(PathBuilder::from_oval),
+            };
+            let Some(path) = path else { return };
+            if let Some(p) = patch {
+                // Shape point q shows source point c + (q - c) / z, so the
+                // patch maps onto the lens scaled by z about the centre c.
+                let z = zoom.clamp(ZOOM_RANGE.0, ZOOM_RANGE.1);
+                let (cx, cy) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+                let t = Transform::from_row(z, 0.0, 0.0, z, cx + (p.origin[0] - cx) * z, cy + (p.origin[1] - cy) * z);
+                let paint =
+                    Paint { anti_alias: true, shader: tiny_skia::Pattern::new(p.pixels.as_ref(), tiny_skia::SpreadMode::Pad, tiny_skia::FilterQuality::Bilinear, 1.0, t), ..Default::default() };
+                pm.fill_path(&path, &paint, FillRule::Winding, id, None);
+            }
+            if border.width > 0.0 {
+                pm.stroke_path(&path, &paint_fill(border.color), &sk_stroke(border), id, None);
+            }
+        }
     }
 }
 
@@ -385,4 +430,51 @@ pub fn render_to_png(doc: &Document, blitz_path: &Path, out: &Path) -> Result<()
     let opts = RenderOptions { base_dir: blitz_path.parent().map(Path::to_path_buf), ..Default::default() };
     let pm = render(doc, &source, &opts)?;
     pm.save_png(out).map_err(|e| RenderError::Encode(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Red channel = 2 × x, so a pixel's colour says where it was sampled.
+    fn gradient(w: u32, h: u32) -> Pixmap {
+        let mut pm = Pixmap::new(w, h).unwrap();
+        for (i, px) in pm.data_mut().as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let x = (i as u32 % w) as u8;
+            px.copy_from_slice(&[x * 2, 0, 0, 255]);
+        }
+        pm
+    }
+
+    fn red_at(pm: &Pixmap, x: u32, y: u32) -> u8 {
+        pm.pixel(x, y).unwrap().red()
+    }
+
+    #[test]
+    fn magnify_enlarges_the_middle_in_place() {
+        let mut doc = Document::new("g.png", 100, 100);
+        let lens = Shape::Magnify { rect: RectF::new(20.0, 20.0, 60.0, 60.0), lens: LensShape::Square, zoom: 2.0, border: Stroke::new(Color::WHITE, 0.0) };
+        doc.push(lens);
+        let out = render(&doc, &gradient(100, 100), &RenderOptions::default()).unwrap();
+        // The centre stays put; 20 px left of it shows what was 10 px left.
+        assert!((red_at(&out, 50, 50) as i32 - 100).abs() <= 2, "{}", red_at(&out, 50, 50));
+        assert!((red_at(&out, 30, 50) as i32 - 80).abs() <= 2, "{}", red_at(&out, 30, 50));
+        assert!((red_at(&out, 70, 50) as i32 - 120).abs() <= 2, "{}", red_at(&out, 70, 50));
+        // Outside the lens nothing changed.
+        assert_eq!(red_at(&out, 10, 50), 20);
+        assert_eq!(red_at(&out, 90, 50), 180);
+    }
+
+    #[test]
+    fn a_circle_leaves_the_corners_and_the_shadow_sees_the_lens() {
+        let mut doc = Document::new("g.png", 100, 100);
+        let mut layer = Layer::new(Shape::Magnify { rect: RectF::new(20.0, 20.0, 60.0, 60.0), lens: LensShape::Circle, zoom: 3.0, border: Stroke::new(Color::rgb(0, 255, 0), 2.0) });
+        layer.shadow = Some(Shadow { blur: 0, offset: [0.0, 10.0], color: Color::rgb(0, 0, 255) });
+        doc.push_layer(layer);
+        let out = render(&doc, &gradient(100, 100), &RenderOptions::default()).unwrap();
+        assert_eq!(red_at(&out, 22, 22), 44, "corner of the rect is outside the circle");
+        assert!((red_at(&out, 65, 50) as i32 - 110).abs() <= 2, "zoomed: {}", red_at(&out, 65, 50));
+        assert_eq!(out.pixel(50, 85).unwrap().blue(), 255, "shadow below the lens");
+        assert_eq!(out.pixel(50, 20).unwrap().green(), 255, "border on the rim");
+    }
 }

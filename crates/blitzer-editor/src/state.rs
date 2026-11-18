@@ -28,11 +28,12 @@ pub enum Tool {
     Pixelate,
     FillRemove,
     Spotlight,
+    Magnify,
     Crop,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 14] = [
+    pub const ALL: [Tool; 15] = [
         Tool::Select,
         Tool::Arrow,
         Tool::Line,
@@ -46,6 +47,7 @@ impl Tool {
         Tool::Pixelate,
         Tool::FillRemove,
         Tool::Spotlight,
+        Tool::Magnify,
         Tool::Crop,
     ];
 
@@ -64,6 +66,7 @@ impl Tool {
             Tool::Pixelate => "Pixelate",
             Tool::FillRemove => "Fill / remove",
             Tool::Spotlight => "Spotlight",
+            Tool::Magnify => "Magnifier",
             Tool::Crop => "Crop",
         }
     }
@@ -84,6 +87,7 @@ impl Tool {
             Tool::Pixelate => 'x',
             Tool::FillRemove => 'f',
             Tool::Spotlight => 'o',
+            Tool::Magnify => 'm',
             Tool::Crop => 'c',
         }
     }
@@ -110,6 +114,7 @@ impl Tool {
             Tool::Pixelate => "blitzer-pixelate-symbolic",
             Tool::FillRemove => "blitzer-fill-remove-symbolic",
             Tool::Spotlight => "blitzer-spotlight-symbolic",
+            Tool::Magnify => "blitzer-magnify-symbolic",
             Tool::Crop => "blitzer-crop-symbolic",
         }
     }
@@ -129,6 +134,7 @@ impl Tool {
             Shape::Pixelate { .. } => Tool::Pixelate,
             Shape::FillRemove { .. } => Tool::FillRemove,
             Shape::Spotlight { .. } => Tool::Spotlight,
+            Shape::Magnify { .. } => Tool::Magnify,
             Shape::Callout { .. } | Shape::Image { .. } => return None,
         })
     }
@@ -139,7 +145,7 @@ impl Tool {
 
     /// Tools whose gesture is a rectangle drag.
     pub fn is_rect_drag(self) -> bool {
-        matches!(self, Tool::Rect | Tool::Ellipse | Tool::Blur | Tool::Pixelate | Tool::FillRemove | Tool::Spotlight | Tool::Crop)
+        matches!(self, Tool::Rect | Tool::Ellipse | Tool::Blur | Tool::Pixelate | Tool::FillRemove | Tool::Spotlight | Tool::Magnify | Tool::Crop)
     }
 
     /// Tools whose gesture is a from→to drag.

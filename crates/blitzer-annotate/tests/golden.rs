@@ -104,6 +104,18 @@ fn redaction_effects() {
 }
 
 #[test]
+fn magnifier_lenses() {
+    let mut d = base_doc();
+    let mut square = Layer::new(Shape::Magnify { rect: RectF::new(20.0, 20.0, 120.0, 90.0), lens: LensShape::Square, zoom: 2.0, border: Stroke::new(Color::WHITE, 4.0) });
+    square.shadow = Some(Shadow { blur: 8, offset: [2.0, 4.0], color: Color::rgba(0, 0, 0, 0xa0) });
+    d.push_layer(square);
+    let mut circle = Layer::new(Shape::Magnify { rect: RectF::new(180.0, 60.0, 110.0, 110.0), lens: LensShape::Circle, zoom: 3.0, border: Stroke::new(Color::rgb(255, 85, 85), 3.0) });
+    circle.shadow = Some(Shadow { blur: 12, offset: [0.0, 6.0], color: Color::rgba(0, 0, 0, 0x99) });
+    d.push_layer(circle);
+    check("magnifier_lenses", &d, &RenderOptions::default());
+}
+
+#[test]
 fn canvas_crop_padding_shadow() {
     let mut d = base_doc();
     d.canvas.crop = Some(RectF::new(40.0, 30.0, 200.0, 120.0));
