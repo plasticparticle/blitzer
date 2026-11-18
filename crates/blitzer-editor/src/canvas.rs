@@ -5,7 +5,7 @@
 use crate::state::{core_color, handles, EditorState, Handle, Press, Tool};
 use crate::templates::Geometry;
 use crate::window::Ui;
-use blitzer_annotate::{BubbleStyle, Color, LensShape, RectF, Shape};
+use blitzer_annotate::{BubbleStyle, Color, Layer, LensShape, RectF, RenderOptions, Shape};
 use gtk::prelude::*;
 use gtk::{cairo, gdk, glib};
 use gtk4 as gtk;
@@ -31,8 +31,9 @@ struct Drag {
 #[derive(Default)]
 pub struct View {
     drag: Option<Drag>,
-    /// Shape being drawn, painted as a cheap cairo approximation.
-    preview: Option<Shape>,
+    /// Layer being drawn. Painted with the real renderer, so it looks while
+    /// dragging as it will once placed.
+    preview: Option<Layer>,
     /// Crop rectangle being dragged.
     crop_preview: Option<RectF>,
     /// Cairo copy of the preview pixmap, keyed by `EditorState::generation`.
@@ -287,14 +288,14 @@ fn on_drag_update(ui: &Ui, wx: f64, wy: f64) {
                 let (sw, sh) = (st.doc.source.width, st.doc.source.height);
                 view.crop_preview = Some(clamp_rect(RectF::from_corners(start[0], start[1], x, y), sw, sh));
             }
-            t if t.is_rect_drag() => view.preview = st.place(t, Geometry::Rect(RectF::from_corners(start[0], start[1], x, y))).map(|l| l.shape),
-            t if t.is_line_drag() || t == Tool::Bubble => view.preview = st.place(t, Geometry::Line(start, [x, y])).map(|l| l.shape),
+            t if t.is_rect_drag() => view.preview = st.place(t, Geometry::Rect(RectF::from_corners(start[0], start[1], x, y))),
+            t if t.is_line_drag() || t == Tool::Bubble => view.preview = st.place(t, Geometry::Line(start, [x, y])),
             t if t.is_path_drag() => {
                 if dist(drag.last, [x, y]) >= 2.0 {
                     drag.points.push([x, y]);
                     drag.last = [x, y];
                 }
-                view.preview = st.place(t, Geometry::Points(drag.points.clone())).map(|l| l.shape);
+                view.preview = st.place(t, Geometry::Points(drag.points.clone()));
             }
             _ => {}
         }
@@ -584,8 +585,22 @@ fn draw(ui: &Ui, cr: &cairo::Context, w: i32, h: i32) {
         }
     }
 
-    if let Some(shape) = &view.preview {
-        draw_preview(cr, shape, &tx, &ty, zoom);
+    if let Some(layer) = &view.preview {
+        match exact_preview(st.preview(), layer) {
+            Some((surface, x, y)) => {
+                let _ = cr.save();
+                cr.translate(ox, oy);
+                cr.scale(zoom, zoom);
+                // Only this patch, so the rest of the image is not repainted.
+                cr.rectangle(x as f64, y as f64, surface.width() as f64, surface.height() as f64);
+                cr.clip();
+                if cr.set_source_surface(&surface, x as f64, y as f64).is_ok() {
+                    let _ = cr.paint();
+                }
+                let _ = cr.restore();
+            }
+            None => draw_preview(cr, &layer.shape, &tx, &ty, zoom),
+        }
     }
 
     // Caret of the text being typed: a light bar with a dark rim, so it
@@ -606,7 +621,35 @@ fn draw(ui: &Ui, cr: &cairo::Context, w: i32, h: i32) {
     }
 }
 
-/// Cheap cairo approximation of a shape while it is being dragged.
+/// The in-progress layer rendered for real onto the patch of the image it
+/// touches, with that patch's top-left corner in image pixels. Rendering on
+/// the image itself is what makes blur, the magnifier and the highlighter
+/// (which all read the pixels beneath) come out right.
+///
+/// `None` for the spotlight, which dims the whole image rather than a patch,
+/// and for a layer entirely outside the image; those get the outline sketch.
+fn exact_preview(base: &tiny_skia::Pixmap, layer: &Layer) -> Option<(cairo::ImageSurface, u32, u32)> {
+    let (patch, x, y) = preview_patch(base, layer)?;
+    to_surface(&patch).map(|surface| (surface, x, y))
+}
+
+fn preview_patch(base: &tiny_skia::Pixmap, layer: &Layer) -> Option<(tiny_skia::Pixmap, u32, u32)> {
+    if matches!(layer.shape, Shape::Spotlight { .. }) {
+        return None;
+    }
+    let outline = layer.outline.as_ref().map(|o| o.width.max(0.0)).unwrap_or(0.0);
+    let shadow = layer.shadow.as_ref().map(|s| 3.0 * s.blur as f32 + s.offset[0].abs().max(s.offset[1].abs())).unwrap_or(0.0);
+    let (x, y, w, h) = layer.bounds().inflate(outline + shadow + 4.0).clamp_to(base.width(), base.height())?;
+    let mut patch = tiny_skia::Pixmap::new(w, h)?;
+    patch.draw_pixmap(-(x as i32), -(y as i32), base.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+    let mut local = layer.clone();
+    local.translate(-(x as f32), -(y as f32));
+    blitzer_annotate::render::draw_layer(&mut patch, &local, &RenderOptions::default());
+    Some((patch, x, y))
+}
+
+/// Outline sketch of a shape being dragged, for what [`exact_preview`] does
+/// not cover.
 fn draw_preview(cr: &cairo::Context, shape: &Shape, tx: &dyn Fn(f32) -> f64, ty: &dyn Fn(f32) -> f64, zoom: f64) {
     let _ = cr.save();
     cr.set_line_cap(cairo::LineCap::Round);
@@ -759,4 +802,47 @@ fn to_surface(pm: &tiny_skia::Pixmap) -> Option<cairo::ImageSurface> {
         }
     }
     cairo::ImageSurface::create_for_data(data, cairo::Format::ARgb32, w as i32, h as i32, stride as i32).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use blitzer_annotate::{ArrowHead, Document, Shadow, Stroke};
+
+    /// What the user drags is what they get: the preview patch shows the
+    /// same pixels as the image rendered with the layer placed.
+    #[test]
+    fn the_drag_preview_is_the_final_rendering() {
+        let mut base = tiny_skia::Pixmap::new(200, 120).unwrap();
+        for (i, px) in base.data_mut().as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            *px = [(i % 200) as u8, (i / 200 * 2) as u8, 90, 255];
+        }
+        let mut arrow = Layer::new(Shape::Arrow { from: [30.0, 90.0], to: [150.0, 30.0], stroke: Stroke::new(Color::rgb(255, 85, 85), 6.0), head: ArrowHead::Open, head_size: 1.5 });
+        arrow.shadow = Some(Shadow { blur: 6, offset: [0.0, 4.0], color: Color::rgba(0, 0, 0, 0x99) });
+        let lens = Layer::new(Shape::Magnify { rect: RectF::new(40.0, 20.0, 80.0, 60.0), lens: LensShape::Circle, zoom: 2.0, border: Stroke::new(Color::WHITE, 3.0) });
+        // Partly outside the image: the patch is clipped, not skipped.
+        let edge = Layer::new(Shape::Rect { rect: RectF::new(170.0, 90.0, 80.0, 80.0), stroke: Stroke::new(Color::WHITE, 4.0), fill: None, radius: 6.0 });
+        for layer in [arrow, lens, edge] {
+            let mut doc = Document::new("s.png", 200, 120);
+            doc.push_layer(layer.clone());
+            let full = blitzer_annotate::render(&doc, &base, &RenderOptions { no_canvas: true, ..Default::default() }).unwrap();
+            let (patch, x, y) = preview_patch(&base, &layer).expect("a patch");
+            // Identical but for anti-aliased edge pixels, which tiny-skia
+            // rounds a few shades differently on a smaller pixmap.
+            let (mut worst, mut differing) = (0u8, 0usize);
+            for row in 0..patch.height() {
+                let got = &patch.data()[(row * patch.width() * 4) as usize..((row + 1) * patch.width() * 4) as usize];
+                let at = (((y + row) * 200 + x) * 4) as usize;
+                for (a, b) in got.iter().zip(&full.data()[at..at + got.len()]) {
+                    worst = worst.max(a.abs_diff(*b));
+                    differing += usize::from(a != b);
+                }
+            }
+            let kind = layer.shape.kind_name();
+            assert!(worst <= 16, "{kind}: a channel is off by {worst}");
+            assert!(differing * 200 < patch.data().len(), "{kind}: {differing} of {} bytes differ", patch.data().len());
+        }
+        let spot = Layer::new(Shape::Spotlight { rect: RectF::new(10.0, 10.0, 50.0, 50.0), dim: Color::rgba(0, 0, 0, 0x99), radius: 0.0 });
+        assert!(preview_patch(&base, &spot).is_none(), "the spotlight dims the whole image");
+    }
 }
