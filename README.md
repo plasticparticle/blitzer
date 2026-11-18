@@ -5,6 +5,8 @@
 *Blitzer* is German for a speed camera: the thing that photographs you when
 you least expect it. The notification after a capture reads **"Geblitzt."**
 
+![A screenshot annotated with blitzer: a magnifier lens on a chart spike, a speech bubble, a thought bubble, numbered steps, an arrow with a label, and a blurred token field](docs/screenshots/annotated.png)
+
 blitzer is not a cross-platform capture app ported to Linux. It is written for
 one desktop — Arch + Hyprland as Omarchy assembles it — and it *composes*
 that desktop's plumbing (grim, slurp, hyprpicker, gpu-screen-recorder,
@@ -39,6 +41,36 @@ blitzer-install --shim     # also shadow Omarchy's capture commands in ~/.local/
 blitzer doctor             # what is installed, what is missing
 ```
 
+Release packages, for other distributions too:
+
+| Package manager | File | Runs on |
+|---|---|---|
+| pacman | `blitzer-<v>-1-x86_64.pkg.tar.zst` (also `PKGBUILD` for the AUR) | Arch, Omarchy |
+| apt | `blitzer_<v>-1_amd64.deb` | Debian 13+, Ubuntu 24.04+ |
+| dnf / zypper | `blitzer-<v>-1.fc42.x86_64.rpm` | Fedora 42+, openSUSE Tumbleweed |
+| none | `blitzer-<v>-x86_64-linux.tar.gz` | any glibc 2.39+ distribution |
+
+blitzer is written for Omarchy. On other Wayland compositors the CLI and the
+editor work; window snapping and the desktop integrations need Hyprland.
+
+### Building a release
+
+`packaging/release.sh` builds all of the above from `HEAD` into
+`dist/<version>/`, each inside a Docker container of the distribution it is
+for, then installs every package into fresh containers to check that its
+dependencies resolve and its binaries run. The version comes from
+`Cargo.toml`.
+
+```sh
+packaging/release.sh                    # everything, tested and verified
+packaging/release.sh --only deb,rpm     # a subset
+packaging/release.sh --sign --publish   # sign checksums, tag, draft GitHub release
+```
+
+`--publish` pushes the tag `v<version>` and creates a *draft* release; nothing
+is public until you publish it on GitHub. The AUR files land in
+`dist/<version>/aur/`.
+
 ## Use
 
 ```sh
@@ -65,6 +97,8 @@ Captures stay editable. The editor writes a `.blitz` sidecar next to the PNG:
 the pixels are never destroyed, the annotation layer graph is JSON, and
 export flattens. Reopen a `.blitz` weeks later and move the arrow.
 
+![The blitzer editor: the tool bar along the top, the annotated screenshot in the middle, and the settings of the active tool in the sidebar](docs/screenshots/editor.png)
+
 **Getting there.** Add `"edit"` to `capture.actions` and every capture opens
 the editor. Otherwise click the "Geblitzt." notification, or run
 `blitzer edit` for the last capture. The window opens at the size of the
@@ -84,6 +118,9 @@ a background box (`T`), text bubble (`U`), auto-numbered step (`S`), blur
 - **Text bubbles**: speech, oval speech, thought, shout, text box with arrow,
   and arrow with text. Drag from the spot to point at to where the bubble
   goes, or click. The bubble grows with its text; a handle moves the tail.
+
+  ![The six bubble styles: speech, oval, thought, shout, box with arrow, and arrow with text](docs/screenshots/bubbles.png)
+
 - **Magnifier**: a square or round lens that shows the area under it
   enlarged, with zoom, border colour and width, and a drop shadow.
 - **Move and resize** any layer: drag its corner handles (or a line's ends)

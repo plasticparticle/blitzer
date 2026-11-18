@@ -1,0 +1,214 @@
+{
+  "blitz": 1,
+  "source": {
+    "path": "demo.png",
+    "width": 1280,
+    "height": 760
+  },
+  "canvas": {
+    "background": "#c0caf5",
+    "padding": 48,
+    "radius": 14,
+    "shadow": {
+      "blur": 28,
+      "offset": [
+        0,
+        12
+      ],
+      "color": "#00000080"
+    },
+    "border": {
+      "width": 0,
+      "color": "#00000000"
+    }
+  },
+  "layers": [
+    {
+      "id": "token",
+      "kind": "blur",
+      "rect": {
+        "x": 422,
+        "y": 642,
+        "w": 808,
+        "h": 28
+      },
+      "radius": 7
+    },
+    {
+      "id": "row",
+      "kind": "rect",
+      "rect": {
+        "x": 850,
+        "y": 345,
+        "w": 392,
+        "h": 32
+      },
+      "radius": 8,
+      "stroke": {
+        "color": "#ff5555",
+        "width": 4
+      }
+    },
+    {
+      "id": "lens",
+      "kind": "magnify",
+      "rect": {
+        "x": 592,
+        "y": 290,
+        "w": 126,
+        "h": 126
+      },
+      "lens": "circle",
+      "zoom": 1.7,
+      "border": {
+        "color": "#ffffff",
+        "width": 4
+      },
+      "shadow": {
+        "blur": 14,
+        "offset": [
+          0,
+          7
+        ],
+        "color": "#000000aa"
+      }
+    },
+    {
+      "id": "say",
+      "kind": "callout",
+      "style": "speech",
+      "rect": {
+        "x": 300,
+        "y": 300,
+        "w": 236,
+        "h": 74
+      },
+      "tail": [
+        594,
+        352
+      ],
+      "text": "Builds doubled\non the 22nd",
+      "font": {
+        "family": "sans-serif",
+        "size": 22,
+        "weight": 700
+      },
+      "color": "#ffffff",
+      "fill": "#ff5555",
+      "stroke": {
+        "color": "#ffffff",
+        "width": 0
+      },
+      "shadow": {
+        "blur": 8,
+        "offset": [
+          0,
+          3
+        ],
+        "color": "#00000066"
+      }
+    },
+    {
+      "id": "think",
+      "kind": "callout",
+      "style": "thought",
+      "rect": {
+        "x": 1018,
+        "y": 146,
+        "w": 214,
+        "h": 86
+      },
+      "tail": [
+        1150,
+        340
+      ],
+      "text": "billing again?",
+      "font": {
+        "family": "sans-serif",
+        "size": 18,
+        "weight": 700
+      },
+      "color": "#1a1b26",
+      "fill": "#ffffff",
+      "stroke": {
+        "color": "#1a1b26",
+        "width": 2
+      },
+      "shadow": {
+        "blur": 8,
+        "offset": [
+          0,
+          3
+        ],
+        "color": "#00000066"
+      }
+    },
+    {
+      "id": "label",
+      "kind": "callout",
+      "style": "label",
+      "rect": {
+        "x": 768,
+        "y": 72,
+        "w": 262,
+        "h": 30
+      },
+      "tail": [
+        1090,
+        86
+      ],
+      "text": "redeploy after the fix",
+      "font": {
+        "family": "sans-serif",
+        "size": 20,
+        "weight": 700
+      },
+      "color": "#ffffff",
+      "fill": "#f1fa8c",
+      "stroke": {
+        "color": "#ffffff",
+        "width": 0
+      },
+      "outline": {
+        "color": "#1a1b26",
+        "width": 3
+      }
+    },
+    {
+      "id": "s1",
+      "kind": "step",
+      "at": [
+        600,
+        296
+      ],
+      "n": 1,
+      "size": 40,
+      "fill": "#ff5555",
+      "text": "#ffffff"
+    },
+    {
+      "id": "s2",
+      "kind": "step",
+      "at": [
+        838,
+        361
+      ],
+      "n": 2,
+      "size": 40,
+      "fill": "#ff5555",
+      "text": "#ffffff"
+    },
+    {
+      "id": "s3",
+      "kind": "step",
+      "at": [
+        1252,
+        66
+      ],
+      "n": 3,
+      "size": 40,
+      "fill": "#ff5555",
+      "text": "#ffffff"
+    }
+  ]
+}
