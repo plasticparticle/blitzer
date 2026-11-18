@@ -138,7 +138,9 @@ pub fn build(app: &adw::Application, state: EditorState, source_changed: bool) -
 
     // Swatch colours are static CSS classes the panel's buttons reuse.
     let swatch_colors = state.borrow().swatches();
-    let swatch_css: String = swatch_colors.iter().enumerate().map(|(i, c)| format!(".blitzer-swatch-{i} {{ background-color: {}; }}\n", c.to_hex())).collect();
+    // `color` tints the check mark on the selected swatch, so it reads on any fill.
+    let swatch_css: String =
+        swatch_colors.iter().enumerate().map(|(i, c)| format!(".blitzer-swatch-{i} {{ background-color: {}; color: {}; }}\n", c.to_hex(), crate::state::contrast_text(*c).to_hex())).collect();
     if !swatch_css.is_empty() {
         add_css(&swatch_css);
     }
@@ -582,8 +584,8 @@ fn apply_theme(state: &EditorState) {
 .blitzer-canvas { background-color: @blitzer_bg; }
 .blitzer-canvas > viewport { background-color: @blitzer_bg; }
 .blitzer-tools button:checked { background-color: alpha(@blitzer_accent, 0.35); color: @blitzer_fg; }
-.blitzer-swatch { min-width: 14px; min-height: 14px; padding: 5px; border: 1px solid alpha(@blitzer_fg, 0.35); }
-.blitzer-swatch-active { box-shadow: 0 0 0 2px @blitzer_accent; }
+.blitzer-swatch { min-width: 20px; min-height: 20px; padding: 2px; border: 1px solid alpha(@blitzer_fg, 0.35); }
+.blitzer-swatch-active { border-color: transparent; box-shadow: 0 0 0 2px @blitzer_bg, 0 0 0 4px @blitzer_fg; }
 .blitzer-text-entry { padding: 6px; }
 .blitzer-panel { background-color: @blitzer_bg; }
 ",

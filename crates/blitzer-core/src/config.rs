@@ -201,6 +201,7 @@ pub struct Editor {
     pub font_family: String,
     pub font_size: f32,
     /// Palette entries offered in the editor; `theme` entries come from Omarchy.
+    /// The first one is the default drawing colour.
     pub colors: Vec<String>,
     pub shadow: bool,
     pub border_radius: f32,
@@ -218,7 +219,7 @@ impl Default for Editor {
             stroke_width: 6.0,
             font_family: "sans-serif".into(),
             font_size: 28.0,
-            colors: vec!["theme:accent".into(), "#ff5555".into(), "#f1fa8c".into(), "#50fa7b".into(), "#ffffff".into(), "#000000".into()],
+            colors: vec!["#ff5555".into(), "#f1fa8c".into(), "#50fa7b".into(), "#ffffff".into(), "#000000".into(), "theme:accent".into()],
             shadow: false,
             border_radius: 0.0,
             autosave_blitz: true,
@@ -312,6 +313,12 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn red_draws_first_and_the_theme_accent_comes_last() {
+        let colors = Editor::default().colors;
+        assert_eq!(colors.first().map(String::as_str), Some("#ff5555"));
+        assert_eq!(colors.last().map(String::as_str), Some("theme:accent"));
+    }
     #[test]
     fn default_toml_parses_and_matches_defaults() {
         let c = Config::parse(DEFAULT_CONFIG_TOML).expect("shipped default config must parse");

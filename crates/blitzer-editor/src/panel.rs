@@ -376,21 +376,23 @@ fn add_color(group: &adw::PreferencesGroup, ui: &Weak<Ui>, swatches: &[Color], t
     strip.set_margin_bottom(8);
     strip.set_margin_start(12);
     strip.set_margin_end(12);
+    let mut buttons = Vec::with_capacity(swatches.len());
     for (i, swatch) in swatches.iter().enumerate() {
         let b = gtk::Button::new();
         b.set_css_classes(&["circular", "blitzer-swatch", &format!("blitzer-swatch-{i}")]);
         b.set_valign(gtk::Align::Center);
         b.set_halign(gtk::Align::Start);
-        if *swatch == color.with_alpha(255) {
-            b.add_css_class("blitzer-swatch-active");
-        }
         b.set_tooltip_text(Some(&swatch.to_hex()));
         let target = button.clone();
         let swatch = *swatch;
         // Setting the button's colour commits the edit through its notify handler.
         b.connect_clicked(move |_| target.set_rgba(&to_rgba(swatch)));
         strip.append(&b);
+        buttons.push((swatch, b));
     }
+    mark_swatch(&buttons, color);
+    // The panel is not rebuilt on a colour change, so the mark follows here.
+    button.connect_rgba_notify(move |b| mark_swatch(&buttons, from_rgba(&b.rgba())));
     let strip_row = gtk::ListBoxRow::new();
     strip_row.set_activatable(false);
     strip_row.set_selectable(false);
@@ -527,6 +529,19 @@ fn color_row(title: &str, color: Color, alpha: bool, ui: &Weak<Ui>, field: &'sta
     row.set_title(title);
     row.add_suffix(&color_button(color, alpha, ui, field, apply));
     row
+}
+
+/// Rings and ticks the swatch matching `color`, clearing the others.
+fn mark_swatch(buttons: &[(Color, gtk::Button)], color: Color) {
+    for (swatch, b) in buttons {
+        if *swatch == color.with_alpha(255) {
+            b.add_css_class("blitzer-swatch-active");
+            b.set_icon_name("object-select-symbolic");
+        } else {
+            b.remove_css_class("blitzer-swatch-active");
+            b.set_child(None::<&gtk::Widget>);
+        }
+    }
 }
 
 fn color_button(color: Color, alpha: bool, ui: &Weak<Ui>, field: &'static str, apply: impl Fn(&mut Layer, Color) + 'static) -> gtk::ColorDialogButton {
