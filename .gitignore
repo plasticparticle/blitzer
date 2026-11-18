@@ -5,3 +5,4 @@
 /packaging/pkg/
 /packaging/blitzer/
 /packaging/*.pkg.tar.*
+/dist/
