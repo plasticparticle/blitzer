@@ -198,6 +198,64 @@ pub enum LensShape {
     Circle,
 }
 
+/// Look of a callout: the body around its text and how it points at `tail`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum BubbleStyle {
+    /// Rounded box with a pointed tail.
+    #[default]
+    Speech,
+    /// Comic oval with a pointed tail.
+    Oval,
+    /// Cloud trailing off in shrinking circles.
+    Thought,
+    /// Spiky burst for loud remarks.
+    Shout,
+    /// Square-ish label box with an arrow to the point.
+    Box,
+    /// Bare text with an arrow, in the bubble colour.
+    Label,
+}
+
+impl BubbleStyle {
+    pub const ALL: [BubbleStyle; 6] = [BubbleStyle::Speech, BubbleStyle::Oval, BubbleStyle::Thought, BubbleStyle::Shout, BubbleStyle::Box, BubbleStyle::Label];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            BubbleStyle::Speech => "Speech bubble",
+            BubbleStyle::Oval => "Oval speech bubble",
+            BubbleStyle::Thought => "Thought bubble",
+            BubbleStyle::Shout => "Shout",
+            BubbleStyle::Box => "Text box with arrow",
+            BubbleStyle::Label => "Arrow with text",
+        }
+    }
+}
+
+/// Text a bubble measures when it has none yet, so a fresh bubble has room.
+pub const BUBBLE_PLACEHOLDER: &str = "Text";
+
+/// Body size that fits `text` in a bubble of `style`.
+pub fn bubble_size(style: BubbleStyle, font: &Font, text: &str) -> (f32, f32) {
+    let shown = if text.trim().is_empty() { BUBBLE_PLACEHOLDER } else { text };
+    let (tw, th) = crate::text::measure(font, shown);
+    let pad = (font.size * 0.55).max(6.0);
+    let (w, h) = match style {
+        BubbleStyle::Speech | BubbleStyle::Box => (tw + 2.0 * pad, th + 1.4 * pad),
+        BubbleStyle::Label => (tw + 0.6 * pad, th + 0.4 * pad),
+        // An ellipse holds a rectangle √2 times smaller than itself.
+        BubbleStyle::Oval => ((tw + pad) * 1.45, (th + pad) * 1.45),
+        BubbleStyle::Thought => ((tw + pad) * 1.45 + font.size * 1.2, (th + pad) * 1.45 + font.size * 1.2),
+        BubbleStyle::Shout => ((tw + pad) * 1.9, (th + pad) * 2.1),
+    };
+    (w.ceil(), h.ceil())
+}
+
+/// Width of the arrow a box or label bubble points with.
+pub fn bubble_arrow_width(font: &Font) -> f32 {
+    (font.size / 7.0).clamp(2.0, 10.0)
+}
+
 /// One annotation. Coordinates are source-image pixels, independent of crop.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
@@ -269,6 +327,8 @@ pub enum Shape {
         fill: Color,
         #[serde(default)]
         stroke: Stroke,
+        #[serde(default)]
+        style: BubbleStyle,
     },
     Step {
         at: [f32; 2],
@@ -613,7 +673,10 @@ impl Shape {
                 let p = text_box.as_ref().map(|b| b.padding).unwrap_or(0.0);
                 RectF::new(at[0] - p, at[1] - p, w + 2.0 * p, h + 2.0 * p)
             }
-            Shape::Callout { rect, tail, .. } => rect.union(&RectF::new(tail[0], tail[1], 0.0, 0.0)),
+            Shape::Callout { rect, tail, stroke, font, .. } => {
+                let reach = stroke.width.max(0.0) + bubble_arrow_width(font) * 2.5 + 1.0;
+                rect.union(&RectF::new(tail[0], tail[1], 0.0, 0.0)).inflate(reach)
+            }
             Shape::Step { at, size, .. } => RectF::new(at[0] - size / 2.0, at[1] - size / 2.0, *size, *size),
             Shape::Blur { rect, .. } | Shape::Pixelate { rect, .. } | Shape::FillRemove { rect, .. } | Shape::Image { rect, .. } | Shape::Spotlight { rect, .. } => *rect,
             Shape::Magnify { rect, border, .. } => rect.inflate(border.width.max(0.0) / 2.0),
@@ -657,6 +720,20 @@ impl Shape {
     /// Effects that rewrite source pixels (order-sensitive).
     pub fn is_pixel_effect(&self) -> bool {
         matches!(self, Shape::Blur { .. } | Shape::Pixelate { .. } | Shape::FillRemove { .. })
+    }
+
+    /// Top-left of the text a text or callout layer draws, and that text.
+    /// The editor puts its caret relative to this.
+    pub fn text_origin(&self) -> Option<([f32; 2], &str, &Font)> {
+        match self {
+            Shape::Text { at, text, font, .. } => Some((*at, text, font)),
+            Shape::Callout { rect, text, font, .. } => {
+                let (tw, th) = crate::text::measure(font, text);
+                let (cx, cy) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+                Some(([(cx - tw / 2.0).round(), (cy - th / 2.0).round()], text, font))
+            }
+            _ => None,
+        }
     }
 
     pub fn kind_name(&self) -> &'static str {
@@ -731,6 +808,18 @@ mod tests {
         let back: Layer = serde_json::from_value(serde_json::to_value(&styled).unwrap()).unwrap();
         assert_eq!(back, styled);
         assert_eq!(styled.bounds().x, l.bounds().x - 4.0, "outline widens the bounds");
+    }
+    #[test]
+    fn callouts_default_to_speech_and_fit_their_text() {
+        let l: Layer = serde_json::from_str(r##"{"id":"l1","kind":"callout","rect":{"x":0,"y":0,"w":10,"h":10},"tail":[0,0],"text":"hi"}"##).unwrap();
+        assert!(matches!(l.shape, Shape::Callout { style: BubbleStyle::Speech, .. }));
+        let font = Font { size: 20.0, ..Default::default() };
+        let (sw, sh) = bubble_size(BubbleStyle::Speech, &font, "Hello");
+        let (ow, oh) = bubble_size(BubbleStyle::Oval, &font, "Hello");
+        let (lw, lh) = bubble_size(BubbleStyle::Label, &font, "Hello");
+        // Rounder bodies need more room for the same words; a label hugs them.
+        assert!(ow > sw && oh > sh && lw < sw && lh < sh, "{sw}x{sh} {ow}x{oh} {lw}x{lh}");
+        assert_eq!(bubble_size(BubbleStyle::Speech, &font, ""), bubble_size(BubbleStyle::Speech, &font, BUBBLE_PLACEHOLDER));
     }
     #[test]
     fn magnify_defaults_and_roundtrips() {

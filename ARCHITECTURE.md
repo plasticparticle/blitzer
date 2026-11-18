@@ -416,7 +416,7 @@ with stated limits; **rejected** = not built, with the reason.
 | Trimming | composed | `ffmpeg -ss/-to -c copy` keyframe-accurate; precise re-encode optional. Recordings are also auto-trimmed and loudness-normalised on stop, like Omarchy. |
 | Non-destructive annotation layers | native | `blitzer-annotate` model, `.blitz` sidecar. |
 | Arrows, lines, shapes, freehand | native | tiny-skia paths. |
-| Callouts | native | text + tail polygon. |
+| Callouts / text bubbles | native | `callout` layer with a `style`: `speech`, `oval`, `thought`, `shout`, `box`, `label` (absent = `speech`). Round styles stroke every part at twice the border width and fill afterwards, so only the union's contour keeps a border. |
 | Step tool (auto-numbered) | native | `step` layer with auto-increment. |
 | Text with background box | native | `fontdue`/`cosmic-text` layout. |
 | Highlighter | native | multiply-blend stroke. |
@@ -477,7 +477,7 @@ What runs, and what it actually proves:
 | Layer | Command | Proves |
 |---|---|---|
 | Unit | `cargo test -p blitzer-core --all-features` | filename convention, path precedence, theme parsing (against the real vendored Omarchy themes), `hyprctl` JSON parsing and window snapping, recorder argument construction, compat argument mapping (current *and* legacy spelling), click-snap rule, OCR TSV parsing, PII classification, scroll offset/stitch. |
-| Golden image | `cargo test -p blitzer-annotate` | the renderer, byte-exactly. Four fixtures under `crates/blitzer-annotate/tests/golden/` cover shapes, redaction effects, canvas crop/padding/shadow/border, and text/steps/callouts. Text tests pin `BLITZER_FONT_FILE` so they do not depend on the runner's fonts; on mismatch the actual PNG is written to `tests/golden/actual/` and uploaded by CI. Regenerate with `BLITZER_UPDATE_GOLDEN=1`. |
+| Golden image | `cargo test -p blitzer-annotate` | the renderer, byte-exactly. Fixtures under `crates/blitzer-annotate/tests/golden/` cover shapes, redaction effects, canvas crop/padding/shadow/border, text/steps/callouts, every callout style, layer styles and magnifier lenses. Text tests pin `BLITZER_FONT_FILE` so they do not depend on the runner's fonts; on mismatch the actual PNG is written to `tests/golden/actual/` and uploaded by CI. Regenerate with `BLITZER_UPDATE_GOLDEN=1`. |
 | CLI end-to-end | `tests/cli-integration.sh` | 40 assertions with grim, slurp, wl-copy, pkill and gpu-screen-recorder replaced by stubs that record their invocation: argument construction, the whole recording state machine (start → pause → resume → stop, double-start refusal, stop-when-idle), Waybar signalling, history and search, the `.blitz` render path including an unknown layer kind, `--json` shapes, and every documented exit code. |
 | D-Bus | `dbus-run-session -- tests/dbus-integration.sh` | 15 assertions against a live daemon on a private session bus: the four interfaces, signals, properties, that a state change made by the *CLI* still reaches D-Bus subscribers as `StateChanged` + `PropertiesChanged`, and that a missing tool surfaces as a D-Bus error. |
 | Editor startup | `tests/editor-smoke.sh` | that `blitzer-editor` constructs its whole window — header bar, tool group, colour swatches, CSS provider, gestures, canvas — against a real GDK backend (`broadway`, which needs no display server), survives, paints the image onto its canvas, logs no GTK criticals, and exits on SIGTERM. It does *not* click anything. |
@@ -511,7 +511,7 @@ encoding. The per-crate READMEs of `blitzer-overlay`, `blitzer-pin`,
 | `blitzer` CLI — every verb with `--json` and `--dry-run` | done, integration-tested |
 | `blitzer-daemon` — `org.omarchy.Blitzer` with Capture/Record/History/Pin | done, integration-tested |
 | `blitzer-overlay` — sctk layer-shell selection: frozen frame, window snapping, hover highlight, keyboard nudging, size label, multi-output | compiles; **runtime untested** (no compositor here) |
-| `blitzer-editor` — GTK4/libadwaita: 15 tools, undo/redo, crop, zoom, `.blitz` save, PNG export, clipboard, theme-derived styling | headless export and window construction verified (see §8); **interaction untested** (no display here) |
+| `blitzer-editor` — GTK4/libadwaita: 16 tools, in-place text editing, undo/redo, crop, zoom, `.blitz` save, PNG export, clipboard, theme-derived styling | headless export and window construction verified (see §8); **interaction untested** (no display here) |
 | `blitzer-pin` — floating always-on-top preview, drag, zoom, copy, open | compiles; **runtime untested** |
 | `blitzer-cam` — webcam picture-in-picture as a layer-shell surface, v4l2 via raw ioctl | compiles, 24 unit tests (ioctl numbers and struct layouts re-derived from `videodev2.h`, YUYV conversion, device selection); **runtime untested** — no camera and no loadable `vivid` driver here. YUYV only; falls back to Omarchy's own `ffplay` window otherwise |
 | `ocr`, `redact`, `scroll` | behind Cargo features. OCR, PII detection and browser full-page capture are complete; generic scrolling capture is experimental and refuses to run unless enabled in the config |
@@ -525,7 +525,7 @@ Stated plainly rather than left to be discovered:
   start and construct its UI; nothing has ever *clicked* anything, and the
   overlay, pin and cam binaries have never run against a compositor at all.
   Expect first-run bugs in the overlay's coordinate handling on scaled or
-  multi-monitor layouts, and in the editor's popover lifecycle.
+  multi-monitor layouts, and in the editor's in-place typing (input methods, focus).
 - **HiDPI in the overlay and pin.** Both draw at logical size with buffer
   scale 1, so on a 2× display they are upscaled by the compositor. The
   capture itself is unaffected (grim works in layout coordinates and the

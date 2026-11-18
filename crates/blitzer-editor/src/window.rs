@@ -25,7 +25,9 @@ pub struct Ui {
     pub area: gtk::DrawingArea,
     pub tool_buttons: Vec<(Tool, gtk::ToggleButton)>,
     /// Palette offered as swatches in the settings panel.
-    pub swatch_colors: Vec<Color>,
+    pub swatch_colors: RefCell<Vec<Color>>,
+    /// Paints the swatch buttons; reloaded when the palette changes.
+    swatch_css: gtk::CssProvider,
     /// Settings sidebar content, rebuilt by `panel::sync`.
     pub panel: gtk::Box,
     /// Identity of what the panel currently shows.
@@ -33,8 +35,6 @@ pub struct Ui {
     pub undo_btn: gtk::Button,
     pub redo_btn: gtk::Button,
     pub view: RefCell<View>,
-    /// A text popover is open: plain keys belong to it.
-    pub popover_open: Cell<bool>,
     /// Set while `refresh` pushes state into widgets, so their change signals
     /// do not echo back into the state.
     pub syncing: Cell<bool>,
@@ -136,13 +136,12 @@ pub fn build(app: &adw::Application, state: EditorState, source_changed: bool) -
     panel_btn.set_active(true);
     header.pack_end(&panel_btn);
 
-    // Swatch colours are static CSS classes the panel's buttons reuse.
+    // Swatch colours are CSS classes the panel's buttons reuse.
     let swatch_colors = state.borrow().swatches();
-    // `color` tints the check mark on the selected swatch, so it reads on any fill.
-    let swatch_css: String =
-        swatch_colors.iter().enumerate().map(|(i, c)| format!(".blitzer-swatch-{i} {{ background-color: {}; color: {}; }}\n", c.to_hex(), crate::state::contrast_text(*c).to_hex())).collect();
-    if !swatch_css.is_empty() {
-        add_css(&swatch_css);
+    let swatch_css = gtk::CssProvider::new();
+    swatch_css.load_from_string(&swatch_rules(&swatch_colors));
+    if let Some(display) = gdk::Display::default() {
+        gtk::style_context_add_provider_for_display(&display, &swatch_css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
     }
 
     // ----- canvas -------------------------------------------------------
@@ -189,13 +188,13 @@ pub fn build(app: &adw::Application, state: EditorState, source_changed: bool) -
         scroller,
         area,
         tool_buttons,
-        swatch_colors,
+        swatch_colors: RefCell::new(swatch_colors),
+        swatch_css,
         panel,
         panel_key: RefCell::new(String::new()),
         undo_btn,
         redo_btn,
         view: RefCell::new(View::default()),
-        popover_open: Cell::new(false),
         syncing: Cell::new(false),
         force_close: Cell::new(false),
         me: OnceCell::new(),
@@ -252,7 +251,31 @@ impl Ui {
         self.toasts.add_toast(t);
     }
 
+    /// Applies `change` to the swatch palettes (which one shows, "My
+    /// colors"), saves it, repaints the swatches and rebuilds the panel.
+    pub fn swatches_changed(&self, change: impl FnOnce(&mut crate::swatches::Swatches)) {
+        let colors = {
+            let mut st = self.state.borrow_mut();
+            change(&mut st.swatch_sets);
+            let saved = st.swatch_sets.save();
+            (st.swatches(), saved)
+        };
+        let (colors, saved) = colors;
+        if let Err(e) = saved {
+            self.toast(&format!("Cannot save swatches: {e}"));
+        }
+        self.swatch_css.load_from_string(&swatch_rules(&colors));
+        *self.swatch_colors.borrow_mut() = colors;
+        self.sync_panel(true);
+    }
+
+    /// Ends typing on the canvas, if any, before another command runs.
+    pub fn finish_text(&self) {
+        self.state.borrow_mut().end_text_edit();
+    }
+
     pub fn set_tool(&self, tool: Tool) {
+        self.finish_text();
         {
             let mut st = self.state.borrow_mut();
             st.tool = tool;
@@ -264,6 +287,7 @@ impl Ui {
     }
 
     pub fn undo(&self) {
+        self.finish_text();
         let done = self.state.borrow_mut().undo();
         if done {
             self.refresh();
@@ -272,6 +296,7 @@ impl Ui {
     }
 
     pub fn redo(&self) {
+        self.finish_text();
         let done = self.state.borrow_mut().redo();
         if done {
             self.refresh();
@@ -280,6 +305,7 @@ impl Ui {
     }
 
     pub fn delete_selected(&self) {
+        self.finish_text();
         let done = self.state.borrow_mut().delete_selected();
         if done {
             self.refresh();
@@ -287,6 +313,7 @@ impl Ui {
     }
 
     pub fn clear_all(&self) {
+        self.finish_text();
         self.state.borrow_mut().clear_all();
         self.refresh();
     }
@@ -299,6 +326,7 @@ impl Ui {
 
     /// Saves the `.blitz`; returns whether it succeeded.
     pub fn save(&self) -> bool {
+        self.finish_text();
         let res = self.state.borrow_mut().save();
         self.refresh();
         match res {
@@ -315,6 +343,7 @@ impl Ui {
 
     /// Exports the flattened PNG; returns whether it succeeded.
     pub fn export(&self) -> bool {
+        self.finish_text();
         let res = self.state.borrow_mut().export();
         self.refresh();
         match res {
@@ -331,6 +360,7 @@ impl Ui {
     }
 
     pub fn copy(&self) {
+        self.finish_text();
         let res = self.state.borrow().copy_to_clipboard();
         match res {
             Ok(()) => self.toast("Copied to clipboard"),
@@ -483,7 +513,7 @@ fn connect_keys(ui: &Rc<Ui>) {
     let weak = Rc::downgrade(ui);
     key.connect_key_pressed(move |_, key, _code, mods| {
         let Some(ui) = weak.upgrade() else { return glib::Propagation::Proceed };
-        if ui.popover_open.get() {
+        if ui.state.borrow().editing.is_some() {
             return glib::Propagation::Proceed;
         }
         let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
@@ -586,11 +616,19 @@ fn apply_theme(state: &EditorState) {
 .blitzer-tools button:checked { background-color: alpha(@blitzer_accent, 0.35); color: @blitzer_fg; }
 .blitzer-swatch { min-width: 20px; min-height: 20px; padding: 2px; border: 1px solid alpha(@blitzer_fg, 0.35); }
 .blitzer-swatch-active { border-color: transparent; box-shadow: 0 0 0 2px @blitzer_bg, 0 0 0 4px @blitzer_fg; }
+.blitzer-swatch-tool { min-width: 24px; min-height: 24px; padding: 0; }
+.blitzer-swatches > flowboxchild { padding: 2px; }
 .blitzer-text-entry { padding: 6px; }
 .blitzer-panel { background-color: @blitzer_bg; }
 ",
     );
     add_css(&css);
+}
+
+/// One class per swatch: its colour, and a contrasting `color` that tints
+/// the tick on the selected one.
+fn swatch_rules(colors: &[Color]) -> String {
+    colors.iter().enumerate().map(|(i, c)| format!(".blitzer-swatch-{i} {{ background-color: {}; color: {}; }}\n", c.to_hex(), crate::state::contrast_text(*c).to_hex())).collect()
 }
 
 fn add_css(css: &str) {

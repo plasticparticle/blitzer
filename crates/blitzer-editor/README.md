@@ -22,8 +22,9 @@ blitzer-editor <FILE.png | FILE.blitz> [--export OUT.png] [--compat]
 | `src/main.rs` | clap args, headless export, `adw::Application` bootstrap |
 | `src/state.rs` | `EditorState`: document, source pixmap, undo/redo snapshots (cap 100), selection, what a press does per tool, panel target and coalesced edits, cached preview, save/export/clipboard |
 | `src/templates.rs` | Per-tool template layers (every style field of the next shape), line styles, persistence to `$XDG_DATA_HOME/blitzer/editor-tools.json` |
+| `src/swatches.rs` | Swatch palettes: the config's `editor.colors`, the Omarchy theme, "My colors" and built-in palettes; persisted in `$XDG_DATA_HOME/blitzer/editor-swatches.json` |
 | `src/panel.rs` | Tool settings sidebar: edits the selected layer, or the active tool's template when nothing is selected |
-| `src/canvas.rs` | `gtk::DrawingArea` draw function (cairo), zoom/fit, `GestureDrag`/`GestureClick`/scroll controllers, tool state machine, text popover |
+| `src/canvas.rs` | `gtk::DrawingArea` draw function (cairo), zoom/fit, `GestureDrag`/`GestureClick`/scroll controllers, tool state machine, typing on the canvas (input method, caret blink) |
 | `src/window.rs` | Header bar (tools, panel toggle, undo/redo, menu), split view with the sidebar, actions, key controller, discard dialog, theme CSS |
 | `resources/icons/` + `build.rs` | Symbolic tool icons compiled into a gresource bundle (needs `glib-compile-resources` at build time), so they do not depend on the icon theme |
 
@@ -36,16 +37,32 @@ and drop shadow are layer-level (`outline`, `shadow` in `.blitz`) and rendered
 from the shape's silhouette, so they look the same on arrows, shapes, text and
 steps. Consecutive edits to one field form a single undo step.
 
-Text: pressing on existing text with the Text tool drags it; clicking it
-without dragging edits it (emptying it deletes the layer). With the Select
-tool, double-click edits. `Ctrl+Enter` confirms the text popover.
+Text and bubbles are typed on the canvas, rendered as they will export, with
+a caret: arrows, `Home`/`End`, `Backspace`/`Delete`, `Enter` for a new line,
+a click to move the caret; dead keys and compose go through a
+`gtk::IMMulticontext`. `Escape`, `Ctrl+Enter`, a click elsewhere or any other
+command finishes; a layer left empty is removed, and the whole edit is one
+undo step. Pressing on existing text with the Text (or Bubble) tool drags it;
+clicking it without dragging types into it. With the Select tool,
+double-click.
 
-Keys: `V A L R E P H T S B X F O C` select tools; `F9` toggles the settings panel; `Ctrl+S` save,
+Text bubble (`U`): drag from the spot it should point at to where the bubble
+goes, or click to place one pointing down-left. Shapes: speech, oval speech,
+thought, shout, text box with arrow, arrow with text; the shape in the
+sidebar with nothing selected is the default. The body grows to fit the
+text; the corners resize it and a fifth handle moves the tail.
+
+Swatches: the `⋯` button at the end of each swatch row picks the palette
+(Default = `editor.colors`, My colors, Omarchy theme, Catppuccin Mocha,
+Dracula, Nord, Gruvbox, Solarized, Tokyo Night, Rosé Pine, Material, Pastel,
+Grayscale); `+` adds the row's current colour to My colors.
+
+Keys: `V A L R E P H T U S B X F O M C` select tools; `F9` toggles the settings panel; `Ctrl+S` save,
 `Ctrl+E` export, `Ctrl+C` copy flattened PNG, `Ctrl+Z`/`Ctrl+Shift+Z`/`Ctrl+Y`
 undo/redo, `Ctrl+0` reset zoom, `Ctrl+scroll` / `Ctrl+±` zoom, `Delete`
 delete layer, `Enter` export + copy + close, `Escape` close (asks when dirty).
 All shortcuts go through one bubble-phase `EventControllerKey` on the window
-so that the text popover and the spin button keep their own bindings; the
+so that typing on the canvas and the spin button keep their own bindings; the
 menu shows the shortcuts in its labels rather than through `gtk_application_set_accels_for_action`.
 
 ## Verified

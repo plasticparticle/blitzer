@@ -27,11 +27,11 @@ pub struct RenderOptions {
     pub up_to: Option<String>,
 }
 
-fn paint_fill(c: Color) -> Paint<'static> {
+pub(crate) fn paint_fill(c: Color) -> Paint<'static> {
     Paint { shader: Shader::SolidColor(c.to_skia()), anti_alias: true, ..Default::default() }
 }
 
-fn sk_stroke(s: &Stroke) -> SkStroke {
+pub(crate) fn sk_stroke(s: &Stroke) -> SkStroke {
     let mut st = SkStroke { width: s.width.max(0.5), line_cap: LineCap::Round, line_join: LineJoin::Round, ..Default::default() };
     if !s.dash.is_empty() {
         st.dash = tiny_skia::StrokeDash::new(s.dash.clone(), 0.0);
@@ -76,7 +76,7 @@ fn polyline(points: &[[f32; 2]]) -> Option<tiny_skia::Path> {
     pb.finish()
 }
 
-fn arrow_paths(from: [f32; 2], to: [f32; 2], width: f32, head: ArrowHead, head_size: f32) -> (Option<tiny_skia::Path>, Option<tiny_skia::Path>) {
+pub(crate) fn arrow_paths(from: [f32; 2], to: [f32; 2], width: f32, head: ArrowHead, head_size: f32) -> (Option<tiny_skia::Path>, Option<tiny_skia::Path>) {
     let dx = to[0] - from[0];
     let dy = to[1] - from[1];
     let len = (dx * dx + dy * dy).sqrt().max(0.001);
@@ -257,38 +257,8 @@ fn draw_shape(pm: &mut Pixmap, shape: &Shape, opts: &RenderOptions, patch: Optio
             }
             text::draw(pm, font, t, at[0], at[1], *color);
         }
-        Shape::Callout { rect, tail, text: t, font, color, fill, stroke } => {
-            // Body with a tail: rounded rect plus a triangle from the nearest edge midpoint.
-            let cx = rect.x + rect.w / 2.0;
-            let cy = rect.y + rect.h / 2.0;
-            let base_w = (rect.w.min(rect.h) * 0.25).clamp(8.0, 40.0);
-            let (dx, dy) = (tail[0] - cx, tail[1] - cy);
-            let (b0, b1) = if dx.abs() * rect.h > dy.abs() * rect.w {
-                let ex = if dx > 0.0 { rect.right() } else { rect.x };
-                ([ex, cy - base_w / 2.0], [ex, cy + base_w / 2.0])
-            } else {
-                let ey = if dy > 0.0 { rect.bottom() } else { rect.y };
-                ([cx - base_w / 2.0, ey], [cx + base_w / 2.0, ey])
-            };
-            if let Some(body) = rounded_rect(*rect, 8.0) {
-                pm.fill_path(&body, &paint_fill(*fill), FillRule::Winding, id, None);
-                if stroke.width > 0.0 {
-                    pm.stroke_path(&body, &paint_fill(stroke.color), &sk_stroke(stroke), id, None);
-                }
-            }
-            let mut pb = PathBuilder::new();
-            pb.move_to(b0[0], b0[1]);
-            pb.line_to(tail[0], tail[1]);
-            pb.line_to(b1[0], b1[1]);
-            pb.close();
-            if let Some(tri) = pb.finish() {
-                if stroke.width > 0.0 {
-                    pm.stroke_path(&tri, &paint_fill(stroke.color), &sk_stroke(stroke), id, None);
-                }
-                pm.fill_path(&tri, &paint_fill(*fill), FillRule::Winding, id, None);
-            }
-            let (tw, th) = text::measure(font, t);
-            text::draw(pm, font, t, (cx - tw / 2.0).round(), (cy - th / 2.0).round(), *color);
+        Shape::Callout { rect, tail, text: t, font, color, fill, stroke, style } => {
+            crate::bubble::draw(pm, &crate::bubble::Bubble { rect: *rect, tail: *tail, style: *style, text: t, font, color: *color, fill: *fill, stroke });
         }
         Shape::Step { at, n, size, fill, text: tc } => {
             if let Some(circle) = PathBuilder::from_circle(at[0], at[1], size / 2.0) {

@@ -4,8 +4,8 @@
 //! settings panel edits a template exactly the way it edits a placed layer.
 //! Templates persist across sessions in `$XDG_DATA_HOME/blitzer/editor-tools.json`.
 
-use crate::state::{contrast_text, Tool};
-use blitzer_annotate::{ArrowHead, Color, Font, Layer, LensShape, RectF, SampleMode, Shadow, Shape, Stroke, TextBox};
+use crate::state::{contrast_text, fit_bubble, Tool};
+use blitzer_annotate::{ArrowHead, BubbleStyle, Color, Font, Layer, LensShape, RectF, SampleMode, Shadow, Shape, Stroke, TextBox};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -78,6 +78,7 @@ impl Templates {
         put(Tool::Freehand, Shape::Freehand { points: vec![], stroke });
         put(Tool::Highlighter, Shape::Highlighter { points: vec![], color: color.with_alpha(0x90), width: (stroke_width * 4.0).clamp(12.0, 48.0) });
         let font = Font { family: font_family.to_string(), size: font_size.max(4.0), weight: 700, italic: false };
+        let bubble_font = Font { size: (font_size * 0.8).max(4.0), ..font.clone() };
         put(Tool::Text, Shape::Text { at: [0.0; 2], text: String::new(), font, color, text_box: Some(TextBox::default()) });
         put(Tool::Step, Shape::Step { at: [0.0; 2], n: 1, size: (stroke_width * 7.0).clamp(24.0, 64.0), fill: color, text: contrast_text(color) });
         put(Tool::Blur, Shape::Blur { rect: origin, radius: 12 });
@@ -88,6 +89,18 @@ impl Templates {
         let mut lens = Layer::new(Shape::Magnify { rect: origin, lens: LensShape::Square, zoom: 2.0, border: Stroke::new(Color::WHITE, 4.0) });
         lens.shadow = Some(Shadow { blur: 12, offset: [0.0, 6.0], color: Color::rgba(0, 0, 0, 0x99) });
         layers.insert(Tool::Magnify, lens);
+        let mut bubble = Layer::new(Shape::Callout {
+            rect: origin,
+            tail: [0.0; 2],
+            text: String::new(),
+            font: bubble_font,
+            color: contrast_text(color),
+            fill: color,
+            stroke: Stroke::new(Color::WHITE, 0.0),
+            style: BubbleStyle::Speech,
+        });
+        bubble.shadow = Some(Shadow { blur: 8, offset: [0.0, 3.0], color: Color::rgba(0, 0, 0, 0x66) });
+        layers.insert(Tool::Bubble, bubble);
         Templates { layers }
     }
 
@@ -121,6 +134,20 @@ impl Templates {
             }
             (Shape::Freehand { points, .. } | Shape::Highlighter { points, .. }, Geometry::Points(p)) => *points = p,
             (Shape::Text { at, .. } | Shape::Step { at, .. }, Geometry::At(p)) => *at = p,
+            // Dragged from the spot it points at to where the body goes.
+            (Shape::Callout { rect, tail, .. }, Geometry::Line(point, body)) => {
+                *rect = RectF::new(body[0], body[1], 0.0, 0.0);
+                *tail = point;
+                fit_bubble(&mut layer.shape, false);
+            }
+            // Clicked: the body goes there, pointing down and to the left.
+            (Shape::Callout { rect, .. }, Geometry::At(p)) => {
+                *rect = RectF::new(p[0], p[1], 0.0, 0.0);
+                fit_bubble(&mut layer.shape, false);
+                if let Shape::Callout { rect, tail, font, .. } = &mut layer.shape {
+                    *tail = [(rect.x + rect.w * 0.25).round(), (rect.bottom() + font.size * 1.6).round()];
+                }
+            }
             _ => return None,
         }
         Some(layer)

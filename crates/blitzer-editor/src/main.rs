@@ -8,6 +8,7 @@ mod canvas;
 mod panel;
 mod sizing;
 mod state;
+mod swatches;
 mod templates;
 mod window;
 

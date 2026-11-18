@@ -4,6 +4,7 @@
 //! The editor is a *view* over [`Document`]; everything that changes pixels
 //! lives here so it can be golden-tested without a display.
 
+mod bubble;
 pub mod effects;
 pub mod model;
 pub mod render;

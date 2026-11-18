@@ -64,7 +64,8 @@ the pixels are never destroyed, the annotation layer graph is JSON, and
 export flattens. Reopen a `.blitz` weeks later and move the arrow.
 
 Tools: arrow, line, rectangle, ellipse, freehand, highlighter, text with
-background box, callout, auto-numbered step markers, blur and pixelate
+background box (typed in place), text bubbles (speech, oval, thought, shout,
+box with arrow, arrow with text), auto-numbered step markers, blur and pixelate
 redaction, sampled fill-remove, spotlight, magnifier lens, crop, border, shadow, padding.
 
 ## Architecture

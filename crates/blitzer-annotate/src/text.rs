@@ -107,6 +107,40 @@ pub fn layout(font: &Font, text: &str) -> Option<Layout> {
     Some(Layout { width: width.ceil(), height: y.ceil(), line_height, glyphs })
 }
 
+/// Where a caret sits before each character of `text` and after the last
+/// one (`chars().count() + 1` positions, relative to the text's top-left),
+/// plus the line height. Advances and kerning match [`layout`].
+pub fn carets(font: &Font, text: &str) -> (Vec<[f32; 2]>, f32) {
+    let size = font.size.max(1.0);
+    let lf = load(font);
+    let metrics = lf.as_ref().and_then(|l| l.font.horizontal_line_metrics(size));
+    let line_height = metrics.map(|m| (m.ascent - m.descent + m.line_gap).ceil()).unwrap_or(size * 1.2);
+    let mut out = Vec::with_capacity(text.len() + 1);
+    let (mut x, mut y) = (0.0f32, 0.0f32);
+    let mut prev: Option<char> = None;
+    for ch in text.chars() {
+        out.push([x, y]);
+        if ch == '\n' {
+            x = 0.0;
+            y += line_height;
+            prev = None;
+            continue;
+        }
+        match &lf {
+            Some(l) => {
+                if let Some(k) = prev.and_then(|p| l.font.horizontal_kern(p, ch, size)) {
+                    x += k;
+                }
+                x += l.font.metrics(ch, size).advance_width;
+            }
+            None => x += size * 0.6,
+        }
+        prev = Some(ch);
+    }
+    out.push([x, y]);
+    (out, line_height)
+}
+
 /// Text extent (width, height) without rasterising bitmaps for callers that
 /// only need bounds.
 pub fn measure(font: &Font, text: &str) -> (f32, f32) {

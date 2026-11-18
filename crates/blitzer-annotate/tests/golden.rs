@@ -147,8 +147,40 @@ fn text_steps_callout() {
         color: Color::WHITE,
         fill: Color::rgb(255, 85, 85),
         stroke: Stroke::new(Color::WHITE, 2.0),
+        style: BubbleStyle::Speech,
     });
     check("text_steps_callout", &d, &RenderOptions::default());
+}
+
+#[test]
+fn callout_styles() {
+    if !setup_font() {
+        eprintln!("skipping: DejaVuSans-Bold not available");
+        return;
+    }
+    let mut d = Document::new("source.png", 320, 200);
+    let font = Font { size: 12.0, ..Default::default() };
+    let red = Color::rgb(255, 85, 85);
+    for (i, style) in BubbleStyle::ALL.into_iter().enumerate() {
+        let (col, row) = ((i % 3) as f32, (i / 3) as f32);
+        let (w, h) = bubble_size(style, &font, "Hallo");
+        let (cx, cy) = (55.0 + col * 105.0, 32.0 + row * 100.0);
+        let stroke = Stroke::new(Color::WHITE, if i % 2 == 0 { 2.0 } else { 0.0 });
+        let shape = Shape::Callout {
+            rect: RectF::new(cx - w / 2.0, cy - h / 2.0, w, h),
+            tail: [cx - 24.0, cy + 58.0],
+            text: "Hallo".into(),
+            font: font.clone(),
+            color: Color::WHITE,
+            fill: red,
+            stroke,
+            style,
+        };
+        let mut layer = Layer::new(shape);
+        layer.shadow = (i == 0).then_some(Shadow { blur: 6, offset: [0.0, 3.0], color: Color::rgba(0, 0, 0, 0x88) });
+        d.push_layer(layer);
+    }
+    check("callout_styles", &d, &RenderOptions::default());
 }
 
 fn styled(shape: Shape, outline: Option<Outline>, shadow: Option<Shadow>) -> Layer {

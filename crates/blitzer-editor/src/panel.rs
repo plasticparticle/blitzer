@@ -8,11 +8,11 @@
 //! tool). Edits made through it leave the widgets in place, so a spin button
 //! keeps focus while its value is scrolled.
 
-use crate::state::{contrast_text, Target, Tool};
+use crate::state::{contrast_text, fit_bubble, Target, Tool};
 use crate::templates::LineStyle;
 use crate::window::Ui;
 use adw::prelude::*;
-use blitzer_annotate::{ArrowHead, Color, Font, Layer, LensShape, Outline, SampleMode, Shadow, Shape, TextBox, ZOOM_RANGE};
+use blitzer_annotate::{ArrowHead, BubbleStyle, Color, Font, Layer, LensShape, Outline, SampleMode, Shadow, Shape, TextBox, ZOOM_RANGE};
 use gtk::glib::translate::IntoGlib;
 use gtk::{glib, pango};
 use gtk4 as gtk;
@@ -70,7 +70,7 @@ fn build_groups(ui: &Rc<Ui>) -> Vec<adw::PreferencesGroup> {
 // ----- per-tool rows -------------------------------------------------------
 
 fn fill_main(group: &adw::PreferencesGroup, ui: &Weak<Ui>, layer: &Layer) {
-    let swatches = ui.upgrade().map(|u| u.swatch_colors.clone()).unwrap_or_default();
+    let swatches = ui.upgrade().map(|u| u.swatch_colors.borrow().clone()).unwrap_or_default();
     match &layer.shape {
         Shape::Arrow { stroke, head, head_size, .. } => {
             add_color(group, ui, &swatches, "Color", stroke.color, |l, c| with_stroke(l, |s| s.color = c));
@@ -222,7 +222,57 @@ fn fill_main(group: &adw::PreferencesGroup, ui: &Weak<Ui>, layer: &Layer) {
             add_color(group, ui, &swatches, "Border color", border.color, |l, c| with_stroke(l, |s| s.color = c));
             group.add(&spin("Border width", None, (0.0, 30.0, 1.0, 0), border.width as f64, ui, "width", |l, v| with_stroke(l, |s| s.width = v as f32)));
         }
-        Shape::Callout { .. } | Shape::Image { .. } => {}
+        Shape::Callout { style, font, color, fill, stroke, .. } => {
+            let styles = BubbleStyle::ALL;
+            let current = styles.iter().position(|s| s == style).unwrap_or(0) as u32;
+            let labels: Vec<&str> = styles.iter().map(|s| s.label()).collect();
+            let row = combo("Shape", &labels, current, ui, "style", move |l, i| {
+                if let Shape::Callout { style, .. } = &mut l.shape {
+                    *style = styles[i as usize];
+                }
+                fit_bubble(&mut l.shape, false);
+            });
+            // Rows differ per shape: rebuild once the edit landed.
+            let rebuild = ui.clone();
+            row.connect_selected_notify(move |_| {
+                if let Some(ui) = rebuild.upgrade() {
+                    glib::idle_add_local_once(move || ui.sync_panel(true));
+                }
+            });
+            group.add(&row);
+            group.add(&font_row(ui, font));
+            group.add(&spin("Size", None, (6.0, 400.0, 1.0, 0), font.size as f64, ui, "font_size", |l, v| {
+                if let Shape::Callout { font, .. } = &mut l.shape {
+                    font.size = v as f32;
+                }
+                fit_bubble(&mut l.shape, false);
+            }));
+            let label = *style == BubbleStyle::Label;
+            add_color(group, ui, &swatches, if label { "Color" } else { "Bubble color" }, *fill, |l, c| {
+                if let Shape::Callout { fill, color, .. } = &mut l.shape {
+                    *fill = c;
+                    *color = contrast_text(c);
+                }
+            });
+            if !label {
+                add_color(group, ui, &swatches, "Text color", *color, |l, c| {
+                    if let Shape::Callout { color, .. } = &mut l.shape {
+                        *color = c;
+                    }
+                });
+                group.add(&spin("Border width", None, (0.0, 20.0, 1.0, 0), stroke.width as f64, ui, "width", |l, v| {
+                    if let Shape::Callout { stroke, .. } = &mut l.shape {
+                        stroke.width = v as f32;
+                    }
+                }));
+                group.add(&color_row("Border color", stroke.color, true, ui, "border_color", |l, c| {
+                    if let Shape::Callout { stroke, .. } = &mut l.shape {
+                        stroke.color = c;
+                    }
+                }));
+            }
+        }
+        Shape::Image { .. } => {}
     }
 }
 
@@ -370,29 +420,53 @@ fn add_color(group: &adw::PreferencesGroup, ui: &Weak<Ui>, swatches: &[Color], t
     group.add(&row);
 
     // A list row of its own, so the swatches sit inside the boxed list
-    // directly under the colour they set.
-    let strip = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    // directly under the colour they set. It wraps when a palette is long.
+    let strip = gtk::FlowBox::new();
+    strip.set_selection_mode(gtk::SelectionMode::None);
+    strip.add_css_class("blitzer-swatches");
+    strip.set_homogeneous(true);
+    strip.set_min_children_per_line(4);
+    strip.set_max_children_per_line(9);
+    strip.set_column_spacing(6);
+    strip.set_row_spacing(6);
     strip.set_margin_top(8);
     strip.set_margin_bottom(8);
-    strip.set_margin_start(12);
-    strip.set_margin_end(12);
+    strip.set_margin_start(10);
+    strip.set_margin_end(10);
     let mut buttons = Vec::with_capacity(swatches.len());
     for (i, swatch) in swatches.iter().enumerate() {
         let b = gtk::Button::new();
         b.set_css_classes(&["circular", "blitzer-swatch", &format!("blitzer-swatch-{i}")]);
         b.set_valign(gtk::Align::Center);
-        b.set_halign(gtk::Align::Start);
+        b.set_halign(gtk::Align::Center);
         b.set_tooltip_text(Some(&swatch.to_hex()));
         let target = button.clone();
         let swatch = *swatch;
         // Setting the button's colour commits the edit through its notify handler.
         b.connect_clicked(move |_| target.set_rgba(&to_rgba(swatch)));
-        strip.append(&b);
+        strip.insert(&b, -1);
         buttons.push((swatch, b));
     }
     mark_swatch(&buttons, color);
     // The panel is not rebuilt on a colour change, so the mark follows here.
     button.connect_rgba_notify(move |b| mark_swatch(&buttons, from_rgba(&b.rgba())));
+
+    let add = gtk::Button::from_icon_name("list-add-symbolic");
+    add.set_css_classes(&["circular", "flat", "blitzer-swatch-tool"]);
+    add.set_valign(gtk::Align::Center);
+    add.set_halign(gtk::Align::Center);
+    add.set_tooltip_text(Some("Add this color to My colors"));
+    let (weak, current) = (ui.clone(), button.clone());
+    add.connect_clicked(move |_| {
+        let c = from_rgba(&current.rgba());
+        if let Some(ui) = weak.upgrade() {
+            // Rebuilding the panel from inside its own click handler would
+            // drop the button mid-signal.
+            glib::idle_add_local_once(move || ui.swatches_changed(|s| s.add_mine(c)));
+        }
+    });
+    strip.insert(&add, -1);
+    strip.insert(&palette_menu(ui, &button), -1);
     let strip_row = gtk::ListBoxRow::new();
     strip_row.set_activatable(false);
     strip_row.set_selectable(false);
@@ -419,13 +493,14 @@ fn font_row(ui: &Weak<Ui>, font: &Font) -> adw::ActionRow {
         let weight = desc.weight().into_glib().clamp(100, 1000) as u16;
         let italic = desc.style() != pango::Style::Normal;
         commit(&ui, "font", move |l| {
-            if let Shape::Text { font, .. } = &mut l.shape {
+            if let Shape::Text { font, .. } | Shape::Callout { font, .. } = &mut l.shape {
                 if let Some(f) = &family {
                     font.family = f.clone();
                 }
                 font.weight = weight;
                 font.italic = italic;
             }
+            fit_bubble(&mut l.shape, false);
         });
     });
     row.add_suffix(&button);
@@ -529,6 +604,56 @@ fn color_row(title: &str, color: Color, alpha: bool, ui: &Weak<Ui>, field: &'sta
     row.set_title(title);
     row.add_suffix(&color_button(color, alpha, ui, field, apply));
     row
+}
+
+/// The palette chooser at the end of a swatch row: every palette, plus
+/// removing the current colour from "My colors".
+fn palette_menu(ui: &Weak<Ui>, current: &gtk::ColorDialogButton) -> gtk::MenuButton {
+    let menu = gtk::MenuButton::new();
+    menu.set_icon_name("view-more-symbolic");
+    menu.set_css_classes(&["circular", "flat", "blitzer-swatch-tool"]);
+    menu.set_valign(gtk::Align::Center);
+    menu.set_halign(gtk::Align::Center);
+    menu.set_tooltip_text(Some("Swatch palette"));
+    let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    let pop = gtk::Popover::new();
+    let active = ui.upgrade().map(|u| u.state.borrow().swatch_sets.active_name().to_string()).unwrap_or_default();
+    let has_mine = ui.upgrade().map(|u| !u.state.borrow().swatch_sets.mine.is_empty()).unwrap_or(false);
+    for name in crate::swatches::Swatches::names() {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let tick = gtk::Image::from_icon_name("object-select-symbolic");
+        tick.set_opacity(if name == active { 1.0 } else { 0.0 });
+        row.append(&tick);
+        row.append(&gtk::Label::new(Some(name)));
+        let b = gtk::Button::new();
+        b.set_child(Some(&row));
+        b.add_css_class("flat");
+        let (weak, pop2) = (ui.clone(), pop.clone());
+        b.connect_clicked(move |_| {
+            pop2.popdown();
+            if let Some(ui) = weak.upgrade() {
+                glib::idle_add_local_once(move || ui.swatches_changed(|s| s.active = name.to_string()));
+            }
+        });
+        list.append(&b);
+    }
+    if active == crate::swatches::MINE && has_mine {
+        list.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        let b = gtk::Button::with_label("Remove this color from My colors");
+        b.add_css_class("flat");
+        let (weak, pop2, current) = (ui.clone(), pop.clone(), current.clone());
+        b.connect_clicked(move |_| {
+            pop2.popdown();
+            let c = from_rgba(&current.rgba());
+            if let Some(ui) = weak.upgrade() {
+                glib::idle_add_local_once(move || ui.swatches_changed(|s| s.remove_mine(c)));
+            }
+        });
+        list.append(&b);
+    }
+    pop.set_child(Some(&list));
+    menu.set_popover(Some(&pop));
+    menu
 }
 
 /// Rings and ticks the swatch matching `color`, clearing the others.

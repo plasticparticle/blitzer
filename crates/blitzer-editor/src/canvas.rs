@@ -5,7 +5,7 @@
 use crate::state::{core_color, handles, EditorState, Handle, Press, Tool};
 use crate::templates::Geometry;
 use crate::window::Ui;
-use blitzer_annotate::{Color, LensShape, RectF, Shape};
+use blitzer_annotate::{BubbleStyle, Color, LensShape, RectF, Shape};
 use gtk::prelude::*;
 use gtk::{cairo, gdk, glib};
 use gtk4 as gtk;
@@ -37,6 +37,14 @@ pub struct View {
     crop_preview: Option<RectF>,
     /// Cairo copy of the preview pixmap, keyed by `EditorState::generation`.
     surface: Option<(u64, cairo::ImageSurface)>,
+    /// Typing was under way when the current press began.
+    pressed_while_typing: bool,
+    /// Caret blink phase.
+    caret_on: bool,
+    /// A blink timer is running.
+    blinking: bool,
+    /// Input method for typing on the canvas (dead keys, compose, IME).
+    im: Option<gtk::IMMulticontext>,
 }
 
 impl Default for Drag {
@@ -134,12 +142,45 @@ pub fn install(ui: &Rc<Ui>) {
         let cursor = match ui.state.borrow().handle_at(x, y) {
             Some(Handle::Corner(0 | 3)) => Some("nwse-resize"),
             Some(Handle::Corner(_)) => Some("nesw-resize"),
-            Some(Handle::End(_)) => Some("move"),
+            Some(Handle::End(_) | Handle::Tail) => Some("move"),
             None => None,
         };
         ui.area.set_cursor_from_name(cursor);
     });
     area.add_controller(motion);
+
+    // Typing into a text or bubble layer. Keys only go to the input method
+    // while typing, so tool letters keep working otherwise.
+    let im = gtk::IMMulticontext::new();
+    im.set_client_widget(Some(&area));
+    let weak = Rc::downgrade(ui);
+    im.connect_commit(move |_, s| {
+        if let Some(ui) = weak.upgrade() {
+            ui.state.borrow_mut().text_insert(s);
+            typed(&ui);
+        }
+    });
+    ui.view.borrow_mut().im = Some(im.clone());
+    let keys = gtk::EventControllerKey::new();
+    let weak = Rc::downgrade(ui);
+    let im2 = im.clone();
+    keys.connect_key_pressed(move |c, key, _, mods| {
+        let Some(ui) = weak.upgrade() else { return glib::Propagation::Proceed };
+        if ui.state.borrow().editing.is_none() {
+            return glib::Propagation::Proceed;
+        }
+        on_typing_key(&ui, &im2, c, key, mods)
+    });
+    let weak = Rc::downgrade(ui);
+    let im2 = im.clone();
+    keys.connect_key_released(move |c, _, _, _| {
+        if let (Some(ui), Some(ev)) = (weak.upgrade(), c.current_event()) {
+            if ui.state.borrow().editing.is_some() {
+                im2.filter_keypress(&ev);
+            }
+        }
+    });
+    area.add_controller(keys);
 
     let drag = gtk::GestureDrag::new();
     drag.set_button(gdk::BUTTON_PRIMARY);
@@ -157,7 +198,7 @@ pub fn install(ui: &Rc<Ui>) {
         }
     });
     let weak = Rc::downgrade(ui);
-    drag.connect_drag_end(move |g, dx, dy| {
+    drag.connect_drag_end(move |g: &gtk::GestureDrag, dx, dy| {
         if let (Some(ui), Some((sx, sy))) = (weak.upgrade(), g.start_point()) {
             on_drag_end(&ui, sx + dx, sy + dy);
         }
@@ -193,6 +234,18 @@ pub fn install(ui: &Rc<Ui>) {
 
 fn on_drag_begin(ui: &Ui, wx: f64, wy: f64) {
     let (x, y) = to_source(ui, wx, wy);
+    {
+        // A press outside the layer being typed into finishes typing.
+        let mut st = ui.state.borrow_mut();
+        let typing = st.editing.as_ref().map(|e| e.id.clone());
+        ui.view.borrow_mut().pressed_while_typing = typing.is_some();
+        if let Some(id) = typing {
+            let inside = st.doc.get(&id).map(|l| l.bounds().inflate(6.0).contains(x, y)).unwrap_or(false);
+            if !inside {
+                st.end_text_edit();
+            }
+        }
+    }
     {
         let mut st = ui.state.borrow_mut();
         let mut view = ui.view.borrow_mut();
@@ -235,7 +288,7 @@ fn on_drag_update(ui: &Ui, wx: f64, wy: f64) {
                 view.crop_preview = Some(clamp_rect(RectF::from_corners(start[0], start[1], x, y), sw, sh));
             }
             t if t.is_rect_drag() => view.preview = st.place(t, Geometry::Rect(RectF::from_corners(start[0], start[1], x, y))).map(|l| l.shape),
-            t if t.is_line_drag() => view.preview = st.place(t, Geometry::Line(start, [x, y])).map(|l| l.shape),
+            t if t.is_line_drag() || t == Tool::Bubble => view.preview = st.place(t, Geometry::Line(start, [x, y])).map(|l| l.shape),
             t if t.is_path_drag() => {
                 if dist(drag.last, [x, y]) >= 2.0 {
                     drag.points.push([x, y]);
@@ -249,8 +302,9 @@ fn on_drag_update(ui: &Ui, wx: f64, wy: f64) {
     ui.area.queue_draw();
 }
 
-fn on_drag_end(ui: &Ui, wx: f64, wy: f64) {
+fn on_drag_end(ui: &Rc<Ui>, wx: f64, wy: f64) {
     let (x, y) = to_source(ui, wx, wy);
+    let mut typing = false;
     {
         let mut st = ui.state.borrow_mut();
         let mut view = ui.view.borrow_mut();
@@ -288,6 +342,13 @@ fn on_drag_end(ui: &Ui, wx: f64, wy: f64) {
                     }
                 }
             }
+            // A short drag is a click: `on_click` places the bubble then.
+            Tool::Bubble if dist(start, [x, y]) >= 8.0 => {
+                if let Some(layer) = st.place(Tool::Bubble, Geometry::Line(start, [x, y])) {
+                    st.begin_new_text(layer);
+                    typing = true;
+                }
+            }
             t if t.is_path_drag() => {
                 let mut points = drag.points;
                 if dist(drag.last, [x, y]) >= 2.0 {
@@ -302,21 +363,55 @@ fn on_drag_end(ui: &Ui, wx: f64, wy: f64) {
             _ => {}
         }
     }
+    if typing {
+        start_typing(ui);
+    }
     ui.refresh();
 }
 
 /// A click that did not turn into a drag. `n` counts clicks in a row.
 fn on_click(ui: &Rc<Ui>, n: i32, wx: f64, wy: f64) {
     let (x, y) = to_source(ui, wx, wy);
+    let was_typing = std::mem::take(&mut ui.view.borrow_mut().pressed_while_typing);
+    {
+        let mut st = ui.state.borrow_mut();
+        // A click inside the text being typed moves the caret.
+        if let Some(caret) = st.editing.as_ref().and(st.caret_at(x, y)) {
+            if let Some(e) = st.editing.as_mut() {
+                e.caret = caret;
+            }
+            drop(st);
+            typed(ui);
+            return;
+        }
+    }
     let (tool, text_hit) = {
         let st = ui.state.borrow();
         (st.tool, st.text_at(x, y))
     };
-    match (tool, n) {
-        // Clicking text with the Text tool edits it; anywhere else places new text.
-        (Tool::Text, 1) => open_text_popover(ui, wx, wy, [x, y], text_hit),
-        (Tool::Select, 2) if text_hit.is_some() => open_text_popover(ui, wx, wy, [x, y], text_hit),
-        (Tool::Step, 1) => {
+    let typing = match (tool, n, text_hit) {
+        // Clicking text (or a bubble) types into it.
+        (Tool::Text | Tool::Bubble, 1, Some(id)) | (Tool::Select, 2, Some(id)) => {
+            let mut st = ui.state.borrow_mut();
+            st.begin_text_edit(&id, None);
+            let caret = st.caret_at(x, y);
+            if let (Some(c), Some(e)) = (caret, st.editing.as_mut()) {
+                e.caret = c;
+            }
+            true
+        }
+        // A click that only finished typing places nothing new.
+        (Tool::Text | Tool::Bubble, 1, None) if !was_typing => {
+            let mut st = ui.state.borrow_mut();
+            match st.place(tool, Geometry::At([x, y])) {
+                Some(layer) => {
+                    st.begin_new_text(layer);
+                    true
+                }
+                None => false,
+            }
+        }
+        (Tool::Step, 1, _) => {
             {
                 let mut st = ui.state.borrow_mut();
                 // A click on an existing step only selected it (see `EditorState::press`).
@@ -327,93 +422,95 @@ fn on_click(ui: &Rc<Ui>, n: i32, wx: f64, wy: f64) {
                     }
                 }
             }
-            ui.refresh();
+            false
         }
-        _ => {}
+        _ => false,
+    };
+    if typing {
+        start_typing(ui);
     }
+    ui.refresh();
 }
 
-/// A popover with a text view at the click: places new text at `at`, or
-/// edits the text layer `editing` (emptying it deletes the layer).
-/// Ctrl+Enter confirms.
-fn open_text_popover(ui: &Rc<Ui>, wx: f64, wy: f64, at: [f32; 2], editing: Option<String>) {
-    if ui.popover_open.get() {
+/// Typing has begun (`EditorState::editing` is set): take the keyboard and
+/// blink the caret until it ends.
+fn start_typing(ui: &Rc<Ui>) {
+    ui.area.grab_focus();
+    let im = ui.view.borrow().im.clone();
+    if let Some(im) = im {
+        im.reset();
+        im.focus_in();
+    }
+    typed(ui);
+    if std::mem::replace(&mut ui.view.borrow_mut().blinking, true) {
         return;
     }
-    let existing = editing.as_ref().and_then(|id| match ui.state.borrow().doc.get(id).map(|l| &l.shape) {
-        Some(Shape::Text { text, .. }) => Some(text.clone()),
-        _ => None,
-    });
-    let pop = gtk::Popover::new();
-    pop.set_parent(&ui.area);
-    pop.set_pointing_to(Some(&gdk::Rectangle::new(wx as i32, wy as i32, 1, 1)));
-
-    let vbox = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    let text = gtk::TextView::new();
-    text.set_wrap_mode(gtk::WrapMode::WordChar);
-    text.set_size_request(260, 80);
-    text.add_css_class("blitzer-text-entry");
-    if let Some(t) = &existing {
-        text.buffer().set_text(t);
-    }
-    let ok = gtk::Button::with_label(if editing.is_some() { "Update" } else { "OK" });
-    ok.add_css_class("suggested-action");
-    ok.set_halign(gtk::Align::End);
-    vbox.append(&text);
-    vbox.append(&ok);
-    pop.set_child(Some(&vbox));
-
-    ui.popover_open.set(true);
-
     let weak = Rc::downgrade(ui);
-    let pop2 = pop.clone();
-    let text2 = text.clone();
-    ok.connect_clicked(move |_| {
-        if let Some(ui) = weak.upgrade() {
-            let buf = text2.buffer();
-            let (start, end) = buf.bounds();
-            let s = buf.text(&start, &end, false).trim_end().to_string();
-            let mut st = ui.state.borrow_mut();
-            match &editing {
-                Some(id) => st.set_text(id, s),
-                None if !s.trim().is_empty() => {
-                    if let Some(mut layer) = st.place(Tool::Text, Geometry::At(at)) {
-                        if let Shape::Text { text, .. } = &mut layer.shape {
-                            *text = s;
-                        }
-                        st.push_layer(layer);
-                    }
-                }
-                None => {}
+    glib::timeout_add_local(std::time::Duration::from_millis(530), move || {
+        let Some(ui) = weak.upgrade() else { return glib::ControlFlow::Break };
+        let typing = ui.state.borrow().editing.is_some();
+        let mut view = ui.view.borrow_mut();
+        if !typing {
+            view.blinking = false;
+            view.caret_on = false;
+            drop(view);
+            if let Some(im) = ui.view.borrow().im.clone() {
+                im.focus_out();
             }
+            ui.area.queue_draw();
+            return glib::ControlFlow::Break;
         }
-        pop2.popdown();
+        view.caret_on = !view.caret_on;
+        drop(view);
+        ui.area.queue_draw();
+        glib::ControlFlow::Continue
     });
+}
 
-    let confirm = gtk::EventControllerKey::new();
-    let ok2 = ok.clone();
-    confirm.connect_key_pressed(move |_, key, _, mods| {
-        if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter) && mods.contains(gdk::ModifierType::CONTROL_MASK) {
-            ok2.emit_clicked();
+/// After a keystroke: show the caret steadily and repaint.
+fn typed(ui: &Ui) {
+    ui.view.borrow_mut().caret_on = true;
+    ui.area.queue_draw();
+}
+
+/// Keys while typing. Editing keys act on the text; Escape (or Ctrl+Enter)
+/// finishes; other Ctrl shortcuts finish typing and then run as usual; the
+/// rest goes through the input method.
+fn on_typing_key(ui: &Ui, im: &gtk::IMMulticontext, c: &gtk::EventControllerKey, key: gdk::Key, mods: gdk::ModifierType) -> glib::Propagation {
+    let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
+    if let Some(ev) = c.current_event() {
+        if !ctrl && im.filter_keypress(&ev) {
             return glib::Propagation::Stop;
         }
-        glib::Propagation::Proceed
-    });
-    text.add_controller(confirm);
-
-    let weak = Rc::downgrade(ui);
-    pop.connect_closed(move |p| {
-        let p = p.clone();
-        glib::idle_add_local_once(move || p.unparent());
-        if let Some(ui) = weak.upgrade() {
-            ui.popover_open.set(false);
-            ui.area.grab_focus();
+    }
+    let mut st = ui.state.borrow_mut();
+    match key {
+        gdk::Key::Escape => st.end_text_edit(),
+        gdk::Key::Return | gdk::Key::KP_Enter if ctrl => st.end_text_edit(),
+        gdk::Key::Return | gdk::Key::KP_Enter => st.text_insert("\n"),
+        gdk::Key::BackSpace => st.text_backspace(),
+        gdk::Key::Delete | gdk::Key::KP_Delete => st.text_delete(),
+        gdk::Key::Left | gdk::Key::KP_Left => st.caret_move(-1, 0),
+        gdk::Key::Right | gdk::Key::KP_Right => st.caret_move(1, 0),
+        gdk::Key::Up | gdk::Key::KP_Up => st.caret_move(0, -1),
+        gdk::Key::Down | gdk::Key::KP_Down => st.caret_move(0, 1),
+        gdk::Key::Home | gdk::Key::KP_Home => st.caret_line_edge(false),
+        gdk::Key::End | gdk::Key::KP_End => st.caret_line_edge(true),
+        _ if ctrl => {
+            st.end_text_edit();
+            drop(st);
             ui.refresh();
+            return glib::Propagation::Proceed;
         }
-    });
-
-    pop.popup();
-    text.grab_focus();
+        _ => return glib::Propagation::Stop,
+    }
+    let done = st.editing.is_none();
+    drop(st);
+    typed(ui);
+    if done {
+        ui.refresh();
+    }
+    glib::Propagation::Stop
 }
 
 // ----- drawing -----------------------------------------------------------
@@ -489,6 +586,23 @@ fn draw(ui: &Ui, cr: &cairo::Context, w: i32, h: i32) {
 
     if let Some(shape) = &view.preview {
         draw_preview(cr, shape, &tx, &ty, zoom);
+    }
+
+    // Caret of the text being typed: a light bar with a dark rim, so it
+    // shows on any fill.
+    if let (true, Some((top, bottom))) = (view.caret_on, st.caret_bar()) {
+        let (x, y0, y1) = (tx(top[0]).round() + 0.5, ty(top[1]), ty(bottom[1]));
+        cr.set_line_cap(cairo::LineCap::Butt);
+        cr.set_source_rgba(0.0, 0.0, 0.0, 0.8);
+        cr.set_line_width(4.0);
+        cr.move_to(x, y0);
+        cr.line_to(x, y1);
+        let _ = cr.stroke();
+        cr.set_source_rgba(1.0, 1.0, 1.0, 1.0);
+        cr.set_line_width(2.0);
+        cr.move_to(x, y0);
+        cr.line_to(x, y1);
+        let _ = cr.stroke();
     }
 }
 
@@ -567,7 +681,20 @@ fn draw_preview(cr: &cairo::Context, shape: &Shape, tx: &dyn Fn(f32) -> f64, ty:
             cr.set_line_width((border.width as f64 * zoom).max(1.0));
             let _ = cr.stroke();
         }
-        Shape::Text { .. } | Shape::Callout { .. } | Shape::Step { .. } | Shape::Image { .. } => {}
+        Shape::Callout { rect, tail, fill, style, .. } => {
+            set_color(cr, *fill, 1.0);
+            cr.set_line_width(2.0);
+            let (x, y, w, h) = (tx(rect.x), ty(rect.y), rect.w as f64 * zoom, rect.h as f64 * zoom);
+            match style {
+                BubbleStyle::Speech | BubbleStyle::Box | BubbleStyle::Label => cr.rectangle(x, y, w, h),
+                _ => ellipse_path(cr, x, y, w, h),
+            }
+            let _ = cr.stroke();
+            cr.move_to(x + w / 2.0, y + h / 2.0);
+            cr.line_to(tx(tail[0]), ty(tail[1]));
+            let _ = cr.stroke();
+        }
+        Shape::Text { .. } | Shape::Step { .. } | Shape::Image { .. } => {}
     }
     let _ = cr.restore();
 }

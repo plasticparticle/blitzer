@@ -23,6 +23,7 @@ pub enum Tool {
     Freehand,
     Highlighter,
     Text,
+    Bubble,
     Step,
     Blur,
     Pixelate,
@@ -33,7 +34,7 @@ pub enum Tool {
 }
 
 impl Tool {
-    pub const ALL: [Tool; 15] = [
+    pub const ALL: [Tool; 16] = [
         Tool::Select,
         Tool::Arrow,
         Tool::Line,
@@ -42,6 +43,7 @@ impl Tool {
         Tool::Freehand,
         Tool::Highlighter,
         Tool::Text,
+        Tool::Bubble,
         Tool::Step,
         Tool::Blur,
         Tool::Pixelate,
@@ -61,6 +63,7 @@ impl Tool {
             Tool::Freehand => "Freehand",
             Tool::Highlighter => "Highlighter",
             Tool::Text => "Text",
+            Tool::Bubble => "Text bubble",
             Tool::Step => "Step number",
             Tool::Blur => "Blur",
             Tool::Pixelate => "Pixelate",
@@ -82,6 +85,7 @@ impl Tool {
             Tool::Freehand => 'p',
             Tool::Highlighter => 'h',
             Tool::Text => 't',
+            Tool::Bubble => 'u',
             Tool::Step => 's',
             Tool::Blur => 'b',
             Tool::Pixelate => 'x',
@@ -109,6 +113,7 @@ impl Tool {
             Tool::Freehand => "blitzer-freehand-symbolic",
             Tool::Highlighter => "blitzer-highlighter-symbolic",
             Tool::Text => "blitzer-text-symbolic",
+            Tool::Bubble => "blitzer-bubble-symbolic",
             Tool::Step => "blitzer-step-symbolic",
             Tool::Blur => "blitzer-blur-symbolic",
             Tool::Pixelate => "blitzer-pixelate-symbolic",
@@ -135,7 +140,8 @@ impl Tool {
             Shape::FillRemove { .. } => Tool::FillRemove,
             Shape::Spotlight { .. } => Tool::Spotlight,
             Shape::Magnify { .. } => Tool::Magnify,
-            Shape::Callout { .. } | Shape::Image { .. } => return None,
+            Shape::Callout { .. } => Tool::Bubble,
+            Shape::Image { .. } => return None,
         })
     }
 
@@ -217,6 +223,8 @@ pub enum Handle {
     Corner(usize),
     /// End of a line or arrow: 0 `from`, 1 `to`.
     End(usize),
+    /// The point a text bubble points at.
+    Tail,
 }
 
 fn dist2(a: [f32; 2], b: [f32; 2]) -> f32 {
@@ -262,6 +270,7 @@ fn corners(r: RectF) -> [[f32; 2]; 4] {
 pub fn handles(shape: &Shape) -> Vec<(Handle, [f32; 2])> {
     match shape {
         Shape::Line { from, to, .. } | Shape::Arrow { from, to, .. } => vec![(Handle::End(0), *from), (Handle::End(1), *to)],
+        Shape::Callout { rect, tail, .. } => corners(*rect).into_iter().enumerate().map(|(i, p)| (Handle::Corner(i), p)).chain([(Handle::Tail, *tail)]).collect(),
         _ => corners(frame(shape)).into_iter().enumerate().map(|(i, p)| (Handle::Corner(i), p)).collect(),
     }
 }
@@ -271,6 +280,7 @@ pub fn resized(orig: &Shape, handle: Handle, p: [f32; 2]) -> Shape {
     let mut shape = orig.clone();
     match (handle, &mut shape) {
         (Handle::End(i), Shape::Line { from, to, .. } | Shape::Arrow { from, to, .. }) => *(if i == 0 { from } else { to }) = p,
+        (Handle::Tail, Shape::Callout { tail, .. }) => *tail = p,
         (Handle::Corner(i), _) => {
             let old = frame(orig);
             let anchor = corners(old)[3 - i.min(3)];
@@ -316,6 +326,16 @@ fn uniform(old: RectF, new: RectF) -> f32 {
     r(new.w, old.w).max(r(new.h, old.h)).max(0.05)
 }
 
+/// Sizes a bubble's body to its text about the body's centre. `grow_only`
+/// keeps a body the user made larger.
+pub fn fit_bubble(shape: &mut Shape, grow_only: bool) {
+    let Shape::Callout { rect, style, font, text, .. } = shape else { return };
+    let (w, h) = blitzer_annotate::bubble_size(*style, font, text);
+    let (w, h) = if grow_only { (w.max(rect.w), h.max(rect.h)) } else { (w, h) };
+    let (cx, cy) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+    *rect = RectF::new((cx - w / 2.0).round(), (cy - h / 2.0).round(), w, h);
+}
+
 /// What a primary-button press on the canvas starts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Press {
@@ -359,6 +379,21 @@ pub struct EditorState {
     /// Layer and field of the last panel edit: consecutive edits to the same
     /// field (a spin button being scrolled) share one undo step.
     coalesce: Option<(String, &'static str)>,
+    /// Text being typed into a layer on the canvas.
+    pub editing: Option<TextEdit>,
+    /// Which swatch palette is shown, and the user's own colours.
+    pub swatch_sets: crate::swatches::Swatches,
+}
+
+/// In-place typing into a text or bubble layer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextEdit {
+    pub id: String,
+    /// Caret position, in characters.
+    pub caret: usize,
+    /// The text and dirty flag before editing, to drop a no-op undo step.
+    before: String,
+    was_dirty: bool,
 }
 
 impl EditorState {
@@ -390,6 +425,8 @@ impl EditorState {
             redo: Vec::new(),
             preview_cache: None,
             coalesce: None,
+            editing: None,
+            swatch_sets: crate::swatches::Swatches::load(),
         })
     }
 
@@ -403,13 +440,16 @@ impl EditorState {
         }
     }
 
-    /// Colour swatches from the config, resolved through the palette.
+    /// Colour swatches of the chosen palette; the default one is the
+    /// config's `editor.colors`, resolved through the theme.
     pub fn swatches(&self) -> Vec<Color> {
-        let mut out: Vec<Color> = self.config.editor.colors.iter().filter_map(|s| self.palette.resolve(s)).map(core_color).collect();
-        if out.is_empty() {
-            out.push(Color::rgb(0xff, 0x55, 0x55));
+        let mut default: Vec<Color> = self.config.editor.colors.iter().filter_map(|s| self.palette.resolve(s)).map(core_color).collect();
+        if default.is_empty() {
+            default.push(Color::rgb(0xff, 0x55, 0x55));
         }
-        out
+        let p = &self.palette;
+        let theme: Vec<Color> = [p.red, p.yellow, p.green, p.cyan, p.blue, p.magenta, p.accent, p.foreground, p.background].into_iter().map(core_color).collect();
+        self.swatch_sets.colors(&default, &theme)
     }
 
     // ----- rendering ---------------------------------------------------
@@ -526,7 +566,7 @@ impl EditorState {
                 true => Press::Move(self.selected.clone().expect("selected above")),
                 false => Press::Nothing,
             },
-            Tool::Text | Tool::Step => match self.hit_where(x, y, own_kind(self.tool)) {
+            Tool::Text | Tool::Bubble | Tool::Step => match self.hit_where(x, y, own_kind(self.tool)) {
                 Some(id) => {
                     self.select(Some(id.clone()));
                     Press::Move(id)
@@ -555,7 +595,7 @@ impl EditorState {
 
     /// Text layer under the point, for click-to-edit.
     pub fn text_at(&self, x: f32, y: f32) -> Option<String> {
-        self.hit_where(x, y, |s| matches!(s, Shape::Text { .. }))
+        self.hit_where(x, y, |s| matches!(s, Shape::Text { .. } | Shape::Callout { .. }))
     }
 
     pub fn translate_selected(&mut self, dx: f32, dy: f32) {
@@ -582,18 +622,164 @@ impl EditorState {
         self.select(Some(id));
     }
 
-    /// Replaces a text layer's string; an empty string deletes the layer.
-    pub fn set_text(&mut self, id: &str, text: String) {
-        let Some(Shape::Text { text: current, .. }) = self.doc.get(id).map(|l| &l.shape) else { return };
-        if *current == text {
-            return;
+    /// Replaces the string of a text or bubble layer, without an undo step
+    /// of its own (editing takes one when it starts). A bubble grows to fit.
+    fn set_text_live(&mut self, id: &str, new: String) {
+        let Some(layer) = self.doc.get_mut(id) else { return };
+        match &mut layer.shape {
+            Shape::Text { text, .. } | Shape::Callout { text, .. } => *text = new,
+            _ => return,
         }
+        fit_bubble(&mut layer.shape, true);
+        self.invalidate();
+    }
+
+    /// Starts typing into layer `id` with the caret at `caret` (default: the
+    /// end). Takes the undo step the whole edit shares.
+    pub fn begin_text_edit(&mut self, id: &str, caret: Option<usize>) {
+        self.end_text_edit();
+        let Some(before) = self.text_of(id) else { return };
+        let was_dirty = self.dirty;
         self.begin_change();
-        if text.trim().is_empty() {
-            self.doc.remove(id);
+        let len = before.chars().count();
+        self.select(Some(id.to_string()));
+        self.editing = Some(TextEdit { id: id.to_string(), caret: caret.unwrap_or(len).min(len), before, was_dirty });
+    }
+
+    /// Adds `layer` (a fresh text or bubble) and starts typing into it.
+    pub fn begin_new_text(&mut self, layer: Layer) {
+        self.end_text_edit();
+        let was_dirty = self.dirty;
+        self.push_layer(layer);
+        let Some(id) = self.selected.clone() else { return };
+        self.editing = Some(TextEdit { id, caret: 0, before: String::new(), was_dirty });
+    }
+
+    /// Finishes typing: an empty layer is removed, and an edit that changed
+    /// nothing leaves no undo step behind.
+    pub fn end_text_edit(&mut self) {
+        let Some(edit) = self.editing.take() else { return };
+        let now = self.text_of(&edit.id).unwrap_or_default();
+        if now.trim().is_empty() {
+            self.doc.remove(&edit.id);
             self.select(None);
-        } else if let Some(Layer { shape: Shape::Text { text: t, .. }, .. }) = self.doc.get_mut(id) {
-            *t = text;
+            self.invalidate();
+            if edit.before.trim().is_empty() {
+                // It never had text: as if it had not been placed.
+                self.undo.pop();
+                self.dirty = edit.was_dirty;
+            }
+        } else if now == edit.before {
+            self.undo.pop();
+            self.dirty = edit.was_dirty;
+        }
+    }
+
+    fn edit_text(&mut self, f: impl FnOnce(&mut Vec<char>, &mut usize)) {
+        let Some(edit) = self.editing.clone() else { return };
+        let Some(text) = self.text_of(&edit.id) else {
+            self.editing = None;
+            return;
+        };
+        let mut chars: Vec<char> = text.chars().collect();
+        let mut caret = edit.caret.min(chars.len());
+        f(&mut chars, &mut caret);
+        if let Some(e) = self.editing.as_mut() {
+            e.caret = caret;
+        }
+        self.set_text_live(&edit.id, chars.into_iter().collect());
+    }
+
+    pub fn text_insert(&mut self, s: &str) {
+        self.edit_text(|chars, caret| {
+            for ch in s.chars().filter(|c| *c == '\n' || !c.is_control()) {
+                chars.insert(*caret, ch);
+                *caret += 1;
+            }
+        });
+    }
+
+    pub fn text_backspace(&mut self) {
+        self.edit_text(|chars, caret| {
+            if *caret > 0 {
+                *caret -= 1;
+                chars.remove(*caret);
+            }
+        });
+    }
+
+    pub fn text_delete(&mut self) {
+        self.edit_text(|chars, caret| {
+            if *caret < chars.len() {
+                chars.remove(*caret);
+            }
+        });
+    }
+
+    /// Moves the caret: `dx` characters sideways, or `dy` lines up or down
+    /// keeping the column; `Home`/`End` are `line_edge(false/true)`.
+    pub fn caret_move(&mut self, dx: i32, dy: i32) {
+        self.edit_text(|chars, caret| {
+            if dy == 0 {
+                *caret = (*caret as i64 + dx as i64).clamp(0, chars.len() as i64) as usize;
+                return;
+            }
+            let start = chars[..*caret].iter().rposition(|c| *c == '\n').map(|i| i + 1).unwrap_or(0);
+            let col = *caret - start;
+            if dy < 0 {
+                if start == 0 {
+                    *caret = 0;
+                    return;
+                }
+                let prev_start = chars[..start - 1].iter().rposition(|c| *c == '\n').map(|i| i + 1).unwrap_or(0);
+                *caret = prev_start + col.min(start - 1 - prev_start);
+            } else {
+                let Some(end) = chars[*caret..].iter().position(|c| *c == '\n').map(|i| *caret + i) else {
+                    *caret = chars.len();
+                    return;
+                };
+                let next_end = chars[end + 1..].iter().position(|c| *c == '\n').map(|i| end + 1 + i).unwrap_or(chars.len());
+                *caret = end + 1 + col.min(next_end - end - 1);
+            }
+        });
+    }
+
+    pub fn caret_line_edge(&mut self, end: bool) {
+        self.edit_text(|chars, caret| {
+            *caret = if end {
+                chars[*caret..].iter().position(|c| *c == '\n').map(|i| *caret + i).unwrap_or(chars.len())
+            } else {
+                chars[..*caret].iter().rposition(|c| *c == '\n').map(|i| i + 1).unwrap_or(0)
+            };
+        });
+    }
+
+    /// The caret as a vertical bar in source pixels: top, bottom.
+    pub fn caret_bar(&self) -> Option<([f32; 2], [f32; 2])> {
+        let edit = self.editing.as_ref()?;
+        let (origin, text, font) = self.doc.get(&edit.id)?.shape.text_origin()?;
+        let (stops, line_h) = blitzer_annotate::text::carets(font, text);
+        let p = stops.get(edit.caret.min(stops.len() - 1))?;
+        let top = [origin[0] + p[0], origin[1] + p[1]];
+        Some((top, [top[0], top[1] + line_h]))
+    }
+
+    /// The character position nearest (x, y) inside the edited layer.
+    pub fn caret_at(&self, x: f32, y: f32) -> Option<usize> {
+        let edit = self.editing.as_ref()?;
+        let (origin, text, font) = self.doc.get(&edit.id)?.shape.text_origin()?;
+        let (stops, line_h) = blitzer_annotate::text::carets(font, text);
+        let line = ((y - origin[1]) / line_h.max(1.0)).floor().max(0.0);
+        let last_line = stops.iter().map(|p| p[1]).fold(0.0f32, f32::max);
+        let row = (line * line_h).min(last_line);
+        stops.iter().enumerate().filter(|(_, p)| (p[1] - row).abs() < 0.5).min_by(|(_, a), (_, b)| (a[0] + origin[0] - x).abs().total_cmp(&(b[0] + origin[0] - x).abs())).map(|(i, _)| i)
+    }
+
+    /// The text of a text or bubble layer.
+    pub fn text_of(&self, id: &str) -> Option<String> {
+        match self.doc.get(id).map(|l| &l.shape) {
+            Some(Shape::Text { text, .. } | Shape::Callout { text, .. }) => Some(text.clone()),
+            _ => None,
         }
     }
 
@@ -836,8 +1022,71 @@ mod tests {
         st.tool = Tool::Select;
         assert_eq!(st.press(16.0, 8.0), Press::Move(id.clone()));
         assert_eq!(st.text_at(16.0, 8.0), Some(id.clone()));
-        st.set_text(&id, "   ".into());
+        st.begin_text_edit(&id, None);
+        st.text_backspace();
+        st.text_backspace();
+        st.end_text_edit();
         assert!(st.doc.get(&id).is_none(), "emptying the text deletes the layer");
+    }
+
+    #[test]
+    fn typing_in_place_edits_moves_the_caret_and_undoes_as_one_step() {
+        let (_dir, mut st) = state();
+        let layer = st.place(Tool::Text, Geometry::At([5.0, 5.0])).unwrap();
+        st.begin_new_text(layer);
+        let id = st.selected.clone().unwrap();
+        st.text_insert("Hllo");
+        st.caret_move(-3, 0);
+        st.text_insert("a");
+        st.caret_line_edge(true);
+        st.text_insert("\nWelt");
+        st.caret_move(0, -1);
+        assert_eq!(st.editing.as_ref().unwrap().caret, 4, "up keeps the column");
+        st.text_delete();
+        st.text_backspace();
+        assert_eq!(st.text_of(&id).as_deref(), Some("Hal\nWelt"));
+        let (top, bottom) = st.caret_bar().unwrap();
+        assert!(bottom[1] > top[1] && top[0] > 5.0, "caret {top:?}..{bottom:?}");
+        assert_eq!(st.caret_at(top[0], top[1] + 1.0), st.editing.as_ref().map(|e| e.caret));
+        st.end_text_edit();
+        assert!(st.undo());
+        assert!(st.doc.get(&id).is_none(), "one undo removes the typed text with its layer");
+
+        // Opening text and leaving it unchanged leaves no undo step.
+        let mut layer = st.place(Tool::Text, Geometry::At([5.0, 5.0])).unwrap();
+        if let Shape::Text { text, .. } = &mut layer.shape {
+            *text = "x".into();
+        }
+        st.push_layer(layer);
+        let id = st.selected.clone().unwrap();
+        let steps = st.undo.len();
+        st.begin_text_edit(&id, None);
+        st.end_text_edit();
+        assert_eq!(st.undo.len(), steps);
+        // A new text left empty is as if never placed.
+        let layer = st.place(Tool::Text, Geometry::At([50.0, 50.0])).unwrap();
+        st.begin_new_text(layer);
+        st.end_text_edit();
+        assert_eq!((st.undo.len(), st.doc.layers.len()), (steps, 1));
+    }
+
+    #[test]
+    fn bubbles_point_at_the_drag_start_and_grow_with_their_text() {
+        let (_dir, mut st) = state();
+        let layer = st.place(Tool::Bubble, Geometry::Line([10.0, 90.0], [100.0, 30.0])).unwrap();
+        let Shape::Callout { rect, tail, .. } = layer.shape.clone() else { panic!() };
+        assert_eq!(tail, [10.0, 90.0]);
+        assert!((rect.x + rect.w / 2.0 - 100.0).abs() <= 1.0 && (rect.y + rect.h / 2.0 - 30.0).abs() <= 1.0, "{rect:?}");
+        st.begin_new_text(layer);
+        let id = st.selected.clone().unwrap();
+        st.text_insert("a much longer remark than the placeholder");
+        let Shape::Callout { rect: grown, .. } = &st.doc.get(&id).unwrap().shape else { panic!() };
+        assert!(grown.w > rect.w);
+        // The tail has a handle of its own.
+        assert!(handles(&st.doc.get(&id).unwrap().shape).iter().any(|(h, p)| *h == Handle::Tail && *p == [10.0, 90.0]));
+        let moved = resized(&st.doc.get(&id).unwrap().shape, Handle::Tail, [0.0, 0.0]);
+        assert!(matches!(moved, Shape::Callout { tail: [0.0, 0.0], .. }));
+        assert_eq!(Tool::for_shape(&moved), Some(Tool::Bubble));
     }
 
     /// The bug: with a drawing tool active, dragging a corner of the shape
