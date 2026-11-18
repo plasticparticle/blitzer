@@ -8,19 +8,21 @@ you least expect it. The notification after a capture reads **"Geblitzt."**
 blitzer is not a cross-platform capture app ported to Linux. It is written for
 one desktop — Arch + Hyprland as Omarchy assembles it — and it *composes*
 that desktop's plumbing (grim, slurp, hyprpicker, gpu-screen-recorder,
-Hyprland IPC, Waybar signals, the active theme) rather than replacing it.
+Hyprland IPC, the bar's recording indicator, the active theme) rather than
+replacing it.
 
 ## What it is, in Omarchy terms
 
-
+Omarchy 4 moved Hyprland's config to Lua and the bar and menu to Quickshell.
+blitzer supports both generations and picks at install and run time.
 
 | Seam | How blitzer uses it |
 |---|---|
-| `~/.config/hypr/bindings.conf` | your file, never touched by `omarchy-update` — the installer adds one block that rebinds `PRINT` and friends |
-| `OMARCHY_SCREENSHOT_EDITOR` | set to `blitzer-editor`, so Omarchy's own screenshot flow opens blitzer's annotation editor |
-| `~/.config/omarchy/extensions/menu.sh` | Omarchy's sanctioned extension hook — the Capture submenu of `omarchy-menu` starts driving blitzer |
+| `~/.config/hypr/bindings.lua` (Omarchy 4) or `bindings.conf` (before) | your file, never touched by `omarchy-update`. The installer appends one block that rebinds `PRINT` and friends and, in `bindings.lua`, makes the editor window float, centred and pinned above your other windows |
+| `OMARCHY_SCREENSHOT_EDITOR` | set to `blitzer-editor` (through `hl.env` on Omarchy 4), so Omarchy's own screenshot flow opens blitzer's annotation editor |
+| Omarchy's capture menu | before Omarchy 4: `~/.config/omarchy/extensions/menu.sh`, set up by the installer. On Omarchy 4 the menu extends through `omarchy-menu.jsonc`; the installer does not edit it and tells you so |
 | `~/.local/bin` shims (opt-in, `--shim`) | argument-compatible `omarchy-capture-screenshot` / `-screenrecording` / `-text-extraction` for scripts that call them by name |
-| Waybar signal `RTMIN+8` | the stock `custom/screenrecording-indicator` keeps working, because blitzer runs the same `gpu-screen-recorder` binary and sends the same signal |
+| Recording indicator | blitzer runs the same `gpu-screen-recorder` binary and sends Waybar's `RTMIN+8` signal, so the stock Waybar indicator works. Omarchy 4's Quickshell bar is not refreshed yet |
 
 Nothing under `~/.local/share/omarchy` is modified: `omarchy-update`
 overwrites that directory, so anything written there would be silently
@@ -42,7 +44,7 @@ blitzer doctor             # what is installed, what is missing
 ```sh
 blitzer capture region              # select, save, copy, notify
 blitzer capture window --edit       # active window, straight into the editor
-blitzer capture --compat smart      # exactly what Omarchy's PRINT binding does
+blitzer capture --compat smart      # what the PRINT binding runs: save, copy, notify
 blitzer record start region --audio both
 blitzer record stop                 # or the same keybinding again
 blitzer record start region --gif
@@ -63,14 +65,52 @@ Captures stay editable. The editor writes a `.blitz` sidecar next to the PNG:
 the pixels are never destroyed, the annotation layer graph is JSON, and
 export flattens. Reopen a `.blitz` weeks later and move the arrow.
 
-Tools: arrow, line, rectangle, ellipse, freehand, highlighter, text with
-background box (typed in place), text bubbles (speech, oval, thought, shout,
-box with arrow, arrow with text), auto-numbered step markers, blur and pixelate
-redaction, sampled fill-remove, spotlight, magnifier lens, crop, border, shadow, padding.
+**Getting there.** Add `"edit"` to `capture.actions` and every capture opens
+the editor. Otherwise click the "Geblitzt." notification, or run
+`blitzer edit` for the last capture. The window opens at the size of the
+screenshot (capped to the screen, the bar left free) and, on Omarchy 4,
+floats pinned above your other windows while you edit.
+
+**Tools** (key in brackets): select (`V`), arrow (`A`), line (`L`),
+rectangle (`R`), ellipse (`E`), freehand (`P`), highlighter (`H`), text with
+a background box (`T`), text bubble (`U`), auto-numbered step (`S`), blur
+(`B`), pixelate (`X`), sampled fill/remove (`F`), spotlight (`O`), magnifier
+(`M`), crop (`C`). Canvas border, shadow and padding are document settings.
+
+- **Text is typed on the canvas**, rendered exactly as it will export, with a
+  caret. Arrows, `Home`/`End`, `Backspace`/`Delete`, `Enter` for a new line,
+  a click to place the caret; dead keys and compose work. `Escape`,
+  `Ctrl+Enter` or a click elsewhere finishes. One edit is one undo step.
+- **Text bubbles**: speech, oval speech, thought, shout, text box with arrow,
+  and arrow with text. Drag from the spot to point at to where the bubble
+  goes, or click. The bubble grows with its text; a handle moves the tail.
+- **Magnifier**: a square or round lens that shows the area under it
+  enlarged, with zoom, border colour and width, and a drop shadow.
+- **Move and resize** any layer: drag its corner handles (or a line's ends)
+  whatever tool is active. Text, steps, bubbles and the area tools
+  (magnifier, blur, pixelate, fill/remove, spotlight) also grab their own
+  layers on a press, so you can move one without switching to Select.
+- **Every vector layer** can take an outline and a drop shadow from the
+  sidebar's Style group.
+
+**Settings sidebar** (`F9`): the selected layer, or with nothing selected the
+next shape of the active tool. What you set there becomes that tool's
+default and is remembered across sessions.
+
+**Colours.** Each colour row has swatches; the selected one is ringed and
+ticked. The `⋯` button switches the palette: Default (your
+`editor.colors`, red first), My colors, Omarchy theme, Catppuccin Mocha,
+Dracula, Nord, Gruvbox, Solarized, Tokyo Night, Rosé Pine, Material, Pastel,
+Grayscale. `+` adds the current colour to My colors.
+
+**Keys**: `Ctrl+S` save project, `Ctrl+E` export PNG, `Ctrl+C` copy (also the
+first button in the header), `Ctrl+Z` / `Ctrl+Shift+Z` undo/redo, `Delete`
+removes the selected layer, `Ctrl+scroll` zooms, `Enter` exports, copies and
+closes, `Escape` closes (asking first when there are unsaved changes).
 
 ## Architecture
 
-Five binaries over two toolkit-free libraries:
+Six binaries over two toolkit-free libraries:
 
 | Binary | Role |
 |---|---|
@@ -88,8 +128,11 @@ display.
 
 **Status:** the libraries and the CLI are tested end to end (unit, golden
 image, stubbed-tool CLI runs, a live D-Bus session, editor startup). The
+editor runs on Omarchy 4 and has been checked by screenshot there, but its
+mouse interactions (dragging handles, typing on the canvas) are covered by
+unit tests of the editor state, not by driving a real pointer. The other
 Wayland surfaces — overlay, pin, webcam — compile but have never run against
-a compositor, because there is none in the environment this was built in.
+a compositor.
 ARCHITECTURE.md §8 says exactly what is proven and §10 lists the gaps.
 
 Read [ARCHITECTURE.md](ARCHITECTURE.md) for the component diagram, the data
@@ -102,9 +145,21 @@ service for third parties.
 ## Configuration
 
 TOML at `~/.config/blitzer/config.toml`; `blitzer config init` writes the
-commented defaults. The UI palette is derived from the active Omarchy theme
-(`~/.config/omarchy/current/theme/`), light or dark, with no brand identity
-of its own — `blitzer theme` prints what it resolved.
+commented defaults. Worth knowing:
+
+- `capture.actions`: what a capture does, e.g. `["save", "copy", "notify", "edit"]`.
+- `editor.colors`: the Default swatch palette. The first entry is the colour
+  new tools draw with; `theme:accent` and other `theme:` names resolve
+  through the active theme.
+
+The UI palette is derived from the active Omarchy theme
+(`~/.local/state/omarchy/current/theme/` on Omarchy 4,
+`~/.config/omarchy/current/theme/` before), light or dark, with no brand
+identity of its own. `blitzer theme` prints what it resolved.
+
+The editor keeps its own state in `~/.local/share/blitzer/`: per-tool
+settings in `editor-tools.json`, the swatch palette and My colors in
+`editor-swatches.json`.
 
 ## Deliberately not here
 
