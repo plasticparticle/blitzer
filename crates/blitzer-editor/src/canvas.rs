@@ -2,7 +2,7 @@
 //! and the in-progress shape; owns the pointer gestures and the tool state
 //! machine.
 
-use crate::state::{core_color, EditorState, Press, Tool};
+use crate::state::{core_color, handles, EditorState, Handle, Press, Tool};
 use crate::templates::Geometry;
 use crate::window::Ui;
 use blitzer_annotate::{Color, LensShape, RectF, Shape};
@@ -23,6 +23,8 @@ struct Drag {
     points: Vec<[f32; 2]>,
     /// Select tool: whether an undo snapshot was taken for this move.
     began: bool,
+    /// Resizing instead of moving: the handle and the shape as it was.
+    resize: Option<(Handle, Shape)>,
 }
 
 /// Per-canvas transient state (not part of the document).
@@ -39,7 +41,7 @@ pub struct View {
 
 impl Default for Drag {
     fn default() -> Self {
-        Drag { tool: Tool::Select, start: [0.0; 2], last: [0.0; 2], points: Vec::new(), began: false }
+        Drag { tool: Tool::Select, start: [0.0; 2], last: [0.0; 2], points: Vec::new(), began: false, resize: None }
     }
 }
 
@@ -120,6 +122,25 @@ pub fn install(ui: &Rc<Ui>) {
         }
     });
 
+    // Resize cursor over the selection's handles.
+    let motion = gtk::EventControllerMotion::new();
+    let weak = Rc::downgrade(ui);
+    motion.connect_motion(move |_, wx, wy| {
+        let Some(ui) = weak.upgrade() else { return };
+        if ui.view.borrow().drag.is_some() {
+            return;
+        }
+        let (x, y) = to_source(&ui, wx, wy);
+        let cursor = match ui.state.borrow().handle_at(x, y) {
+            Some(Handle::Corner(0 | 3)) => Some("nwse-resize"),
+            Some(Handle::Corner(_)) => Some("nesw-resize"),
+            Some(Handle::End(_)) => Some("move"),
+            None => None,
+        };
+        ui.area.set_cursor_from_name(cursor);
+    });
+    area.add_controller(motion);
+
     let drag = gtk::GestureDrag::new();
     drag.set_button(gdk::BUTTON_PRIMARY);
     let weak = Rc::downgrade(ui);
@@ -177,8 +198,12 @@ fn on_drag_begin(ui: &Ui, wx: f64, wy: f64) {
         let mut view = ui.view.borrow_mut();
         let tool = st.tool;
         view.drag = match st.press(x, y) {
+            Press::Resize(id, handle) => {
+                let orig = st.doc.get(&id).map(|l| l.shape.clone());
+                orig.map(|shape| Drag { tool: Tool::Select, start: [x, y], last: [x, y], resize: Some((handle, shape)), ..Default::default() })
+            }
             Press::Move(_) => Some(Drag { tool: Tool::Select, start: [x, y], last: [x, y], ..Default::default() }),
-            Press::Draw if !tool.is_click() => Some(Drag { tool, start: [x, y], last: [x, y], points: vec![[x, y]], began: false }),
+            Press::Draw if !tool.is_click() => Some(Drag { tool, start: [x, y], last: [x, y], points: vec![[x, y]], ..Default::default() }),
             Press::Draw | Press::Nothing => None,
         };
     }
@@ -199,7 +224,10 @@ fn on_drag_update(ui: &Ui, wx: f64, wy: f64) {
                     st.begin_change();
                     drag.began = true;
                 }
-                st.translate_selected(x - drag.last[0], y - drag.last[1]);
+                match &drag.resize {
+                    Some((handle, orig)) => st.resize_selected(orig, *handle, [x, y]),
+                    None => st.translate_selected(x - drag.last[0], y - drag.last[1]),
+                }
                 drag.last = [x, y];
             }
             Tool::Crop => {
@@ -437,7 +465,8 @@ fn draw(ui: &Ui, cr: &cairo::Context, w: i32, h: i32) {
         cr.set_dash(&[], 0.0);
     }
 
-    // Selection: dashed accent rectangle with corner handles.
+    // Selection: dashed accent rectangle, with a handle on every grip
+    // (`state::handles`: corners of the frame, or a line's two ends).
     if let Some(b) = st.selected_bounds() {
         let (x0, y0) = (tx(b.x), ty(b.y));
         let (bw, bh) = (b.w as f64 * zoom, b.h as f64 * zoom);
@@ -447,7 +476,8 @@ fn draw(ui: &Ui, cr: &cairo::Context, w: i32, h: i32) {
         cr.rectangle(x0 - 2.0, y0 - 2.0, bw + 4.0, bh + 4.0);
         let _ = cr.stroke();
         cr.set_dash(&[], 0.0);
-        for (hx, hy) in [(x0, y0), (x0 + bw, y0), (x0, y0 + bh), (x0 + bw, y0 + bh)] {
+        let grips = st.selected.as_ref().and_then(|id| st.doc.get(id)).map(|l| handles(&l.shape)).unwrap_or_default();
+        for (hx, hy) in grips.iter().map(|(_, p)| (tx(p[0]), ty(p[1]))) {
             cr.rectangle(hx - 4.0, hy - 4.0, 8.0, 8.0);
             set_color(cr, accent, 1.0);
             let _ = cr.fill_preserve();

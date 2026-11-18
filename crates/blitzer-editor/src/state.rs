@@ -209,9 +209,118 @@ pub enum Target {
     Template(Tool),
 }
 
+/// A grip on the selected layer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Handle {
+    /// Corner of the layer's frame: 0 top-left, 1 top-right, 2 bottom-left,
+    /// 3 bottom-right. Dragging it keeps the opposite corner in place.
+    Corner(usize),
+    /// End of a line or arrow: 0 `from`, 1 `to`.
+    End(usize),
+}
+
+fn dist2(a: [f32; 2], b: [f32; 2]) -> f32 {
+    (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)
+}
+
+/// Grab radius of a handle, in widget pixels.
+pub const HANDLE_GRAB: f64 = 9.0;
+
+/// The rectangle a shape is resized by: its own rect where it has one, the
+/// box of its points, or its bounds.
+fn frame(shape: &Shape) -> RectF {
+    match shape {
+        Shape::Rect { rect, .. }
+        | Shape::Ellipse { rect, .. }
+        | Shape::Blur { rect, .. }
+        | Shape::Pixelate { rect, .. }
+        | Shape::FillRemove { rect, .. }
+        | Shape::Image { rect, .. }
+        | Shape::Spotlight { rect, .. }
+        | Shape::Magnify { rect, .. }
+        | Shape::Callout { rect, .. } => *rect,
+        Shape::Freehand { points, .. } | Shape::Highlighter { points, .. } => {
+            let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+            for p in points {
+                (x0, y0, x1, y1) = (x0.min(p[0]), y0.min(p[1]), x1.max(p[0]), y1.max(p[1]));
+            }
+            if points.is_empty() {
+                shape.bounds()
+            } else {
+                RectF::from_corners(x0, y0, x1, y1)
+            }
+        }
+        _ => shape.bounds(),
+    }
+}
+
+fn corners(r: RectF) -> [[f32; 2]; 4] {
+    [[r.x, r.y], [r.right(), r.y], [r.x, r.bottom()], [r.right(), r.bottom()]]
+}
+
+/// Where the handles of `shape` are, in source coordinates.
+pub fn handles(shape: &Shape) -> Vec<(Handle, [f32; 2])> {
+    match shape {
+        Shape::Line { from, to, .. } | Shape::Arrow { from, to, .. } => vec![(Handle::End(0), *from), (Handle::End(1), *to)],
+        _ => corners(frame(shape)).into_iter().enumerate().map(|(i, p)| (Handle::Corner(i), p)).collect(),
+    }
+}
+
+/// `orig` with `handle` dragged to `p`.
+pub fn resized(orig: &Shape, handle: Handle, p: [f32; 2]) -> Shape {
+    let mut shape = orig.clone();
+    match (handle, &mut shape) {
+        (Handle::End(i), Shape::Line { from, to, .. } | Shape::Arrow { from, to, .. }) => *(if i == 0 { from } else { to }) = p,
+        (Handle::Corner(i), _) => {
+            let old = frame(orig);
+            let anchor = corners(old)[3 - i.min(3)];
+            let new = RectF::from_corners(anchor[0], anchor[1], p[0], p[1]);
+            match &mut shape {
+                Shape::Rect { rect, .. }
+                | Shape::Ellipse { rect, .. }
+                | Shape::Blur { rect, .. }
+                | Shape::Pixelate { rect, .. }
+                | Shape::FillRemove { rect, .. }
+                | Shape::Image { rect, .. }
+                | Shape::Spotlight { rect, .. }
+                | Shape::Magnify { rect, .. }
+                | Shape::Callout { rect, .. } => *rect = RectF::new(new.x, new.y, new.w.max(1.0), new.h.max(1.0)),
+                Shape::Freehand { points, .. } | Shape::Highlighter { points, .. } => {
+                    // Map the old box onto the new one; a flat axis stays flat.
+                    let sx = if old.w > 0.0 { new.w / old.w } else { 1.0 };
+                    let sy = if old.h > 0.0 { new.h / old.h } else { 1.0 };
+                    for pt in points.iter_mut() {
+                        *pt = [new.x + (pt[0] - old.x) * sx, new.y + (pt[1] - old.y) * sy];
+                    }
+                }
+                Shape::Text { font, .. } => font.size = (font.size * uniform(old, new)).clamp(4.0, 800.0),
+                Shape::Step { size, .. } => *size = (*size * uniform(old, new)).clamp(8.0, 800.0),
+                Shape::Line { .. } | Shape::Arrow { .. } => {}
+            }
+            // Text and steps scale about their own origin; pin the anchor
+            // corner back where it was.
+            if matches!(shape, Shape::Text { .. } | Shape::Step { .. }) {
+                let now = corners(frame(&shape))[3 - i.min(3)];
+                shape.translate(anchor[0] - now[0], anchor[1] - now[1]);
+            }
+        }
+        _ => {}
+    }
+    shape
+}
+
+/// Scale for shapes that keep their proportions: the larger of the two
+/// axis ratios, so dragging either way grows it.
+fn uniform(old: RectF, new: RectF) -> f32 {
+    let r = |n: f32, o: f32| if o > 0.0 { n / o } else { 1.0 };
+    r(new.w, old.w).max(r(new.h, old.h)).max(0.05)
+}
+
 /// What a primary-button press on the canvas starts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Press {
+    /// Drag a handle of the selected layer with this id.
+    Resize(String, Handle),
     /// Drag the layer with this id (now selected).
     Move(String),
     /// The tool draws: a drag for shape tools, a click for Text and Step.
@@ -406,6 +515,11 @@ impl EditorState {
     /// under the pointer instead of placing a new one, so placed text can be
     /// dragged without switching tools.
     pub fn press(&mut self, x: f32, y: f32) -> Press {
+        // The selected layer's handles win over every tool, so a shape just
+        // drawn can be resized without switching to Select.
+        if let Some(h) = self.handle_at(x, y) {
+            return Press::Resize(self.selected.clone().expect("handle of the selection"), h);
+        }
         let own_kind = |tool: Tool| move |shape: &Shape| Tool::for_shape(shape) == Some(tool);
         match self.tool {
             Tool::Select => match self.select_at(x, y) {
@@ -420,6 +534,22 @@ impl EditorState {
                 None => Press::Draw,
             },
             _ => Press::Draw,
+        }
+    }
+
+    /// The selected layer's handle under the point, if any.
+    pub fn handle_at(&self, x: f32, y: f32) -> Option<Handle> {
+        let layer = self.selected.as_ref().and_then(|id| self.doc.get(id)).filter(|l| !l.locked)?;
+        let reach = (HANDLE_GRAB / self.zoom.max(0.01)) as f32;
+        handles(&layer.shape).into_iter().filter(|(_, p)| (p[0] - x).abs() <= reach && (p[1] - y).abs() <= reach).min_by(|a, b| dist2(a.1, [x, y]).total_cmp(&dist2(b.1, [x, y]))).map(|(h, _)| h)
+    }
+
+    /// Sets the selected layer's shape to `orig` with `handle` at `p`.
+    pub fn resize_selected(&mut self, orig: &Shape, handle: Handle, p: [f32; 2]) {
+        let Some(id) = self.selected.clone() else { return };
+        if let Some(layer) = self.doc.get_mut(&id) {
+            layer.shape = resized(orig, handle, p);
+            self.invalidate();
         }
     }
 
@@ -672,6 +802,7 @@ pub fn contrast_text(fill: Color) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use blitzer_annotate::Stroke;
 
     /// A state over a real 200×100 PNG in a temp dir, templates at defaults.
     fn state() -> (tempfile::TempDir, EditorState) {
@@ -707,6 +838,48 @@ mod tests {
         assert_eq!(st.text_at(16.0, 8.0), Some(id.clone()));
         st.set_text(&id, "   ".into());
         assert!(st.doc.get(&id).is_none(), "emptying the text deletes the layer");
+    }
+
+    /// The bug: with a drawing tool active, dragging a corner of the shape
+    /// just drawn started a new shape instead of resizing it.
+    #[test]
+    fn handles_of_the_selection_win_over_drawing() {
+        let (_dir, mut st) = state();
+        st.zoom = 1.0;
+        st.tool = Tool::Magnify;
+        let layer = st.place(Tool::Magnify, Geometry::Rect(RectF::new(10.0, 10.0, 40.0, 30.0))).unwrap();
+        st.push_layer(layer);
+        let id = st.selected.clone().unwrap();
+        assert_eq!(st.press(51.0, 41.0), Press::Resize(id.clone(), Handle::Corner(3)), "bottom-right corner");
+        assert_eq!(st.press(30.0, 25.0), Press::Draw, "inside the shape the tool still draws");
+        let orig = st.doc.get(&id).unwrap().shape.clone();
+        st.resize_selected(&orig, Handle::Corner(3), [90.0, 70.0]);
+        assert!(matches!(st.doc.get(&id).unwrap().shape, Shape::Magnify { rect, .. } if rect == RectF::new(10.0, 10.0, 80.0, 60.0)));
+        // Past the anchor the rect flips instead of going negative.
+        st.resize_selected(&orig, Handle::Corner(3), [0.0, 0.0]);
+        assert!(matches!(st.doc.get(&id).unwrap().shape, Shape::Magnify { rect, .. } if rect == RectF::new(0.0, 0.0, 10.0, 10.0)));
+        st.select(None);
+        assert_eq!(st.press(51.0, 41.0), Press::Draw, "no selection, no handles");
+    }
+
+    #[test]
+    fn resizing_each_kind() {
+        let s = Stroke::new(Color::BLACK, 2.0);
+        // Lines move the grabbed end only.
+        let line = Shape::Arrow { from: [0.0, 0.0], to: [10.0, 10.0], stroke: s.clone(), head: Default::default(), head_size: 1.0 };
+        assert_eq!(handles(&line).len(), 2);
+        assert!(matches!(resized(&line, Handle::End(1), [30.0, 5.0]), Shape::Arrow { from: [0.0, 0.0], to: [30.0, 5.0], .. }));
+        // Top-left corner keeps the bottom-right in place.
+        let rect = Shape::Rect { rect: RectF::new(10.0, 10.0, 20.0, 20.0), stroke: s.clone(), fill: None, radius: 0.0 };
+        assert!(matches!(resized(&rect, Handle::Corner(0), [0.0, 5.0]), Shape::Rect { rect, .. } if rect == RectF::new(0.0, 5.0, 30.0, 25.0)));
+        // Strokes scale with their box.
+        let path = Shape::Freehand { points: vec![[0.0, 0.0], [10.0, 5.0], [20.0, 10.0]], stroke: s };
+        let Shape::Freehand { points, .. } = resized(&path, Handle::Corner(3), [40.0, 20.0]) else { unreachable!() };
+        assert_eq!(points, vec![[0.0, 0.0], [20.0, 10.0], [40.0, 20.0]]);
+        // A step grows about the fixed corner.
+        let step = Shape::Step { at: [20.0, 20.0], n: 1, size: 20.0, fill: Color::BLACK, text: Color::WHITE };
+        let Shape::Step { at, size, .. } = resized(&step, Handle::Corner(3), [50.0, 50.0]) else { unreachable!() };
+        assert_eq!((size, at), (40.0, [30.0, 30.0]), "top-left stays at (10, 10)");
     }
 
     #[test]
