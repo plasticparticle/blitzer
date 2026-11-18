@@ -49,7 +49,7 @@ LUA="$HOME/.config/hypr/bindings.lua"
 has   "binds PRINT to blitzer"        "$LUA" 'o.bind("PRINT", "Screenshot", "blitzer capture --compat smart")'
 has   "unbinds Omarchy's PRINT first" "$LUA" 'hl.unbind("PRINT")'
 has   "sets the editor with hl.env"   "$LUA" 'hl.env("OMARCHY_SCREENSHOT_EDITOR", "blitzer-editor")'
-has   "floats and pins the editor"    "$LUA" 'o.window("^org\\.omarchy\\.Blitzer\\.Editor$", { float = true, center = true, pin = true })'
+has   "floats, pins, opaque editor"   "$LUA" 'o.window("^org\\.omarchy\\.Blitzer\\.Editor$", { float = true, center = true, pin = true, opacity = "1.0 override 1.0 override" })'
 has   "keeps the user's own bindings" "$LUA" 'o.bind("SUPER + G", "Game", "steam")'
 absent "writes no envs.conf"          "$HOME/.config/hypr/envs.conf"
 absent "writes no bindings.conf"      "$HOME/.config/hypr/bindings.conf"

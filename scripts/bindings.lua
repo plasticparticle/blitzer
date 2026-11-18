@@ -27,6 +27,7 @@ o.bind("SUPER + ALT + COMMA", "Edit last capture", "blitzer edit")
 hl.env("OMARCHY_SCREENSHOT_EDITOR", "blitzer-editor")
 -- The editor floats centred above the tiled windows and stays pinned (on every
 -- workspace) until it is closed. It sizes itself to the screenshot, capped at
--- the monitor, so no size is set here.
-o.window("^org\\.omarchy\\.Blitzer\\.Editor$", { float = true, center = true, pin = true })
+-- the monitor, so no size is set here. It is always fully opaque: colours
+-- seen through a translucent window are not the colours exported.
+o.window("^org\\.omarchy\\.Blitzer\\.Editor$", { float = true, center = true, pin = true, opacity = "1.0 override 1.0 override" })
 -- --- blitzer end ---
