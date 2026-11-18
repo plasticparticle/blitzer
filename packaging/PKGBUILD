@@ -40,6 +40,14 @@ source=("$pkgname::git+file://$(git -C "${startdir:-.}" rev-parse --show-topleve
 sha256sums=('SKIP')
 options=('!lto')
 
+# rustc records the absolute path of every source file in the binaries, for
+# panic messages and debug info. Left alone, that ships the builder's home
+# directory and user name to everyone who installs the package.
+_private_paths() {
+  local cargo_home=${CARGO_HOME:-$HOME/.cargo} rustup_home=${RUSTUP_HOME:-$HOME/.rustup}
+  export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$srcdir=/usr/src/debug --remap-path-prefix=$cargo_home=/usr/share/cargo --remap-path-prefix=$rustup_home=/usr/lib/rustup"
+}
+
 prepare() {
   cd "$pkgname"
   export RUSTUP_TOOLCHAIN=stable
@@ -50,6 +58,7 @@ build() {
   cd "$pkgname"
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
+  _private_paths
   # ocr/redact/scroll are runtime-optional: the binaries only need the tools when the verb is used.
   cargo build --frozen --release --workspace --features "blitzer/ocr blitzer/redact blitzer/scroll"
 }
@@ -57,6 +66,8 @@ build() {
 check() {
   cd "$pkgname"
   export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  _private_paths   # same flags as build(), or cargo rebuilds everything
   # CI=1 makes the text golden test fail rather than skip if the font is missing.
   CI=1 BLITZER_FONT_FILE=/usr/share/fonts/TTF/DejaVuSans-Bold.ttf \
     cargo test --frozen --release -p blitzer-core -p blitzer-annotate

@@ -81,7 +81,7 @@ pub struct Layout {
 pub fn layout(font: &Font, text: &str) -> Option<Layout> {
     let lf = load(font)?;
     let f = &lf.font;
-    let size = font.size.max(1.0);
+    let size = font.size.clamp(1.0, crate::model::limits::FONT_SIZE);
     let metrics = f.horizontal_line_metrics(size)?;
     let line_height = (metrics.ascent - metrics.descent + metrics.line_gap).ceil();
     let mut glyphs = vec![];
@@ -111,7 +111,7 @@ pub fn layout(font: &Font, text: &str) -> Option<Layout> {
 /// one (`chars().count() + 1` positions, relative to the text's top-left),
 /// plus the line height. Advances and kerning match [`layout`].
 pub fn carets(font: &Font, text: &str) -> (Vec<[f32; 2]>, f32) {
-    let size = font.size.max(1.0);
+    let size = font.size.clamp(1.0, crate::model::limits::FONT_SIZE);
     let lf = load(font);
     let metrics = lf.as_ref().and_then(|l| l.font.horizontal_line_metrics(size));
     let line_height = metrics.map(|m| (m.ascent - m.descent + m.line_gap).ceil()).unwrap_or(size * 1.2);

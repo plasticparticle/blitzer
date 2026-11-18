@@ -20,12 +20,14 @@ pub struct Args {
     pub corner: Option<String>,
 }
 
+const PID_FILE: &str = "cam.pid";
+
 fn pid_file() -> PathBuf {
-    blitzer_core::paths::runtime_dir().join("cam.pid")
+    blitzer_core::paths::runtime_dir().join(PID_FILE)
 }
 
 fn running() -> Option<u32> {
-    let pid: u32 = std::fs::read_to_string(pid_file()).ok()?.trim().parse().ok()?;
+    let pid: u32 = blitzer_core::paths::read_runtime(PID_FILE)?.trim().parse().ok()?;
     if blitzer_core::record::pid_alive(pid) {
         Some(pid)
     } else {
@@ -51,7 +53,7 @@ pub fn run(ctx: &Ctx, a: Args) -> Result<()> {
             ctx.plan("cam", serde_json::json!({"action": "stop", "pid": pid}), &[format!("SIGTERM {pid}")]);
             return Ok(());
         }
-        unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+        blitzer_core::record::signal(pid, libc::SIGTERM);
         let _ = std::fs::remove_file(pid_file());
         ctx.ok("cam", serde_json::json!({"action": "stop", "pid": pid}), |_| String::new());
         return Ok(());

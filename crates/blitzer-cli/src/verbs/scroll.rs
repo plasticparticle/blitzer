@@ -67,6 +67,7 @@ pub fn run(ctx: &Ctx, a: Args) -> Result<()> {
         return Ok(());
     }
     let url = a.url.clone().ok_or_else(|| Error::Usage("scroll needs --url URL (browser full-page) or --generic".into()))?;
+    scroll::check_url(&url)?;
     let browser = match a.browser.as_deref() {
         None | Some("auto") => None,
         Some("chromium") | Some("chrome") => Some(Browser::Chromium),

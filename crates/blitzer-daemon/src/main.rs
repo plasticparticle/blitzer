@@ -395,7 +395,8 @@ impl PinIface {
     async fn pin(&self, path: String, options: Options<'_>) -> fdo::Result<u32> {
         let bin = blitzer_core::tools::which("blitzer-pin").ok_or_else(|| fdo::Error::FileNotFound("blitzer-pin not installed".into()))?;
         let mut cmd = std::process::Command::new(bin);
-        cmd.arg(&path);
+        // A caller-chosen path must not be read as one of blitzer-pin's options.
+        cmd.arg(if path.starts_with('-') { format!("./{path}") } else { path.clone() });
         if let Some(at) = opt_str(&options, "at") {
             cmd.args(["--at", &at]);
         }

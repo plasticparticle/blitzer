@@ -40,8 +40,22 @@ pub fn detect_browser() -> Option<(Browser, PathBuf)> {
     None
 }
 
+/// Accepts `http://`, `https://` and `file://` URLs only. The URL becomes a
+/// browser argument, and anything starting with `-` would be read as a
+/// browser option; some of Chromium's run commands.
+pub fn check_url(url: &str) -> Result<()> {
+    let lower = url.to_ascii_lowercase();
+    let known = ["http://", "https://", "file://"].iter().any(|s| lower.starts_with(s) && lower.len() > s.len());
+    if known && !url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        Ok(())
+    } else {
+        Err(Error::Usage(format!("scroll: `{url}` is not an http://, https:// or file:// URL")))
+    }
+}
+
 /// Full-page capture of `url` into `out` (PNG).
 pub fn browser_fullpage(browser: Option<Browser>, url: &str, out: &Path, width: u32) -> Result<PathBuf> {
+    check_url(url)?;
     let (b, bin) = match browser {
         Some(b) => {
             let (_, bin) = detect_browser().filter(|(d, _)| *d == b).ok_or_else(|| Error::ToolMissing { tool: format!("{b:?}").to_lowercase(), hint: None })?;
@@ -202,6 +216,16 @@ pub fn stitch(frames: &[RgbaImage], offsets: &[u32]) -> RgbaImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_real_urls_reach_the_browser() {
+        for ok in ["https://example.org/a?b=c", "http://localhost:8080", "file:///tmp/page.html", "HTTPS://EXAMPLE.ORG"] {
+            assert!(check_url(ok).is_ok(), "{ok}");
+        }
+        // An option in disguise, other schemes, and nothing at all.
+        for bad in ["--renderer-cmd-prefix=sh -c id", "-x", "javascript:alert(1)", "chrome://settings", "example.org", "https://", "", "https://a b", "https://a\n--flag"] {
+            assert!(check_url(bad).is_err(), "{bad}");
+        }
+    }
     fn synthetic(h: u32) -> RgbaImage {
         // Vertical noise pattern that is unique per row.
         RgbaImage::from_fn(64, h, |x, y| {

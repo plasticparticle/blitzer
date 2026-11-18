@@ -198,6 +198,22 @@ pub enum LensShape {
     Circle,
 }
 
+/// Ceilings the renderer applies to values read from a `.blitz` file. A
+/// project is a document someone can send you: without these, a padding or
+/// blur of a few million asks for gigabytes and takes the editor down.
+pub mod limits {
+    /// Canvas padding per side, px.
+    pub const PADDING: f32 = 2048.0;
+    /// Blur radius of a shadow or a blur layer, px.
+    pub const BLUR: u32 = 256;
+    /// Outline width, px.
+    pub const OUTLINE: f32 = 128.0;
+    /// Shadow offset per axis, px.
+    pub const OFFSET: f32 = 1024.0;
+    /// Font size, px.
+    pub const FONT_SIZE: f32 = 2048.0;
+}
+
 /// Look of a callout: the body around its text and how it points at `tail`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -627,7 +643,7 @@ impl Document {
     /// Output size after crop and padding.
     pub fn output_size(&self) -> (u32, u32) {
         let crop = self.canvas.crop.unwrap_or(RectF::new(0.0, 0.0, self.source.width as f32, self.source.height as f32));
-        let pad = self.canvas.padding.max(0.0) * 2.0;
+        let pad = if self.canvas.padding.is_finite() { self.canvas.padding.clamp(0.0, limits::PADDING).round() * 2.0 } else { 0.0 };
         ((crop.w + pad).round().max(1.0) as u32, (crop.h + pad).round().max(1.0) as u32)
     }
 }

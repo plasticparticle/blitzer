@@ -131,8 +131,10 @@ pub struct RecordingState {
     pub waybar_signal: u32,
 }
 
+const STATE_FILE: &str = "recording.json";
+
 fn state_file() -> PathBuf {
-    paths::runtime_dir().join("recording.json")
+    paths::runtime_dir().join(STATE_FILE)
 }
 
 fn now() -> u64 {
@@ -157,22 +159,41 @@ pub fn pid_alive(pid: u32) -> bool {
         Some('Z') | Some('X') => false,
         Some(_) => true,
         // No procfs: fall back to the signal probe.
-        None => unsafe { libc::kill(pid as i32, 0) == 0 },
+        None => signal(pid, 0),
+    }
+}
+
+/// A pid that names exactly one process. Pids come from files on disk, and
+/// `kill` gives other values a meaning: 0 is the caller's whole process
+/// group, and anything past `i32::MAX` wraps negative, where -1 is every
+/// process the user owns.
+fn single_process(pid: u32) -> Option<libc::pid_t> {
+    libc::pid_t::try_from(pid).ok().filter(|p| *p > 0)
+}
+
+/// Sends `sig` to the one process `pid` (0 only probes). Returns whether it
+/// was delivered; a pid that is not a single process is never signalled.
+pub fn signal(pid: u32, sig: libc::c_int) -> bool {
+    match single_process(pid) {
+        Some(p) => unsafe { libc::kill(p, sig) == 0 },
+        None => false,
     }
 }
 
 /// Best-effort reap, so our own dead children stop lingering as zombies.
 /// Fails harmlessly (ECHILD) when the pid is not ours.
 fn reap(pid: u32) {
+    // waitpid gives 0 and negative pids a group meaning too.
+    let Some(p) = single_process(pid) else { return };
     unsafe {
         let mut status = 0;
-        libc::waitpid(pid as i32, &mut status, libc::WNOHANG);
+        libc::waitpid(p, &mut status, libc::WNOHANG);
     }
 }
 
 /// Loads the state, discarding it if the recorder died.
 pub fn load_state() -> Option<RecordingState> {
-    let text = std::fs::read_to_string(state_file()).ok()?;
+    let text = paths::read_runtime(STATE_FILE)?;
     let st: RecordingState = serde_json::from_str(&text).ok()?;
     if pid_alive(st.pid) {
         Some(st)
@@ -227,7 +248,7 @@ fn save_state(st: &RecordingState) -> Result<()> {
 
 /// Closes the picture-in-picture overlay belonging to a recording.
 fn stop_webcam_overlay(pid: u32) {
-    unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+    signal(pid, libc::SIGTERM);
     reap(pid);
 }
 
@@ -499,7 +520,7 @@ pub fn start(cfg: &Config, plan: &RecordPlan) -> Result<RecordingState> {
     // milliseconds rather than for the recorder's whole start-up.
     if let Err(e) = save_state(&st) {
         // Otherwise the recorder runs on with nothing recording its pid.
-        unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+        signal(pid, libc::SIGTERM);
         reap(pid);
         return Err(e);
     }
@@ -533,16 +554,16 @@ pub fn stop(cfg: &Config) -> Result<RecordingState> {
     let mut st = load_state().ok_or(Error::NotRecording)?;
     if st.paused && st.backend.supports_pause() {
         // Unpause first so the encoder flushes cleanly.
-        unsafe { libc::kill(st.pid as i32, libc::SIGUSR2) };
+        signal(st.pid, libc::SIGUSR2);
         std::thread::sleep(Duration::from_millis(100));
     }
-    unsafe { libc::kill(st.pid as i32, libc::SIGINT) };
+    signal(st.pid, libc::SIGINT);
     let t0 = Instant::now();
     while pid_alive(st.pid) && t0.elapsed() < Duration::from_secs(15) {
         std::thread::sleep(Duration::from_millis(50));
     }
     if pid_alive(st.pid) {
-        unsafe { libc::kill(st.pid as i32, libc::SIGTERM) };
+        signal(st.pid, libc::SIGTERM);
     }
     if let Some(wp) = st.webcam_pid {
         stop_webcam_overlay(wp);
@@ -581,7 +602,7 @@ pub fn pause() -> Result<RecordingState> {
     if st.paused {
         return Ok(st);
     }
-    unsafe { libc::kill(st.pid as i32, libc::SIGUSR2) };
+    signal(st.pid, libc::SIGUSR2);
     st.paused = true;
     st.paused_since = Some(now());
     save_state(&st)?;
@@ -594,7 +615,7 @@ pub fn resume() -> Result<RecordingState> {
     if !st.paused {
         return Ok(st);
     }
-    unsafe { libc::kill(st.pid as i32, libc::SIGUSR2) };
+    signal(st.pid, libc::SIGUSR2);
     st.paused = false;
     if let Some(ps) = st.paused_since.take() {
         st.paused_total += now().saturating_sub(ps);
@@ -705,6 +726,19 @@ mod tests {
         assert_eq!(state_char("1234 (weird (prog) name) Z 1 1234"), Some('Z'));
         assert_eq!(state_char("1234 (x) R 1"), Some('R'));
         assert_eq!(state_char("garbage"), None);
+    }
+
+    /// A pid file holding 0 or a value that wraps negative must never reach
+    /// `kill`: those address a process group, or everything the user runs.
+    #[test]
+    fn only_a_single_process_is_ever_signalled() {
+        for hostile in [0, u32::MAX, i32::MAX as u32 + 1] {
+            assert_eq!(single_process(hostile), None);
+            assert!(!signal(hostile, 0), "{hostile}");
+            assert!(!pid_alive(hostile), "{hostile}");
+        }
+        assert!(signal(std::process::id(), 0), "our own pid answers the probe");
+        assert!(pid_alive(std::process::id()));
     }
 
     /// A zombie answers `kill(pid, 0)`, which is how a recorder that died on

@@ -90,6 +90,16 @@ impl HistoryDb {
         let conn = Connection::open(db)?;
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
         conn.execute_batch(SCHEMA)?;
+        // Titles and OCR text of screenshots: the owner's eyes only. SQLite
+        // gives the -wal and -shm files the database's mode.
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for suffix in ["", "-wal", "-shm"] {
+                let mut name = db.as_os_str().to_owned();
+                name.push(suffix);
+                let _ = std::fs::set_permissions(Path::new(&name), std::fs::Permissions::from_mode(0o600));
+            }
+        }
         Ok(HistoryDb { conn, thumbs: thumbs.to_path_buf() })
     }
 
@@ -274,6 +284,17 @@ pub fn file_sha256(path: &Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_database_is_private_to_its_owner() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.db");
+        // An existing database from before this was enforced is tightened too.
+        std::fs::write(&path, b"").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let _db = HistoryDb::open(&path, &dir.path().join("thumbs")).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    }
     #[test]
     fn add_list_search_tag_remove() {
         let db = HistoryDb::in_memory().unwrap();

@@ -154,8 +154,9 @@ pub fn draw_layer(pm: &mut Pixmap, layer: &Layer, opts: &RenderOptions) {
 /// → shape. Working from the silhouette keeps the look identical for every
 /// kind of layer, text included.
 fn draw_styled(pm: &mut Pixmap, shape: &Shape, outline: Option<&Outline>, shadow: Option<&Shadow>, opts: &RenderOptions, patch: Option<Patch>) {
-    let outline_w = outline.map(|o| o.width).unwrap_or(0.0);
-    let (blur, offset) = shadow.map(|s| (s.blur, s.offset)).unwrap_or((0, [0.0, 0.0]));
+    let outline_w = outline.map(|o| o.width).unwrap_or(0.0).clamp(0.0, limits::OUTLINE);
+    let clamp_offset = |v: f32| if v.is_finite() { v.clamp(-limits::OFFSET, limits::OFFSET) } else { 0.0 };
+    let (blur, offset) = shadow.map(|s| (s.blur.min(limits::BLUR), [clamp_offset(s.offset[0]), clamp_offset(s.offset[1])])).unwrap_or((0, [0.0, 0.0]));
     // Three box passes of radius ceil(blur / 1.7) spread about three radii.
     let spread = 3.0 * (blur as f32 / 1.7).ceil();
     let margin = outline_w.ceil() + spread + 2.0;
@@ -176,15 +177,15 @@ fn draw_styled(pm: &mut Pixmap, shape: &Shape, outline: Option<&Outline>, shadow
 
     let styled = match outline {
         Some(o) => {
-            let mut out = effects::outline_of(&silhouette, o.width, o.color);
+            let mut out = effects::outline_of(&silhouette, outline_w, o.color);
             out.draw_pixmap(0, 0, silhouette.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
             out
         }
         None => silhouette,
     };
     if let Some(sh) = shadow {
-        let cast = effects::shadow_of(&styled, sh.blur, sh.color);
-        pm.draw_pixmap((x0 + sh.offset[0].round()) as i32, (y0 + sh.offset[1].round()) as i32, cast.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+        let cast = effects::shadow_of(&styled, blur, sh.color);
+        pm.draw_pixmap((x0 + offset[0].round()) as i32, (y0 + offset[1].round()) as i32, cast.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
     }
     pm.draw_pixmap(x0 as i32, y0 as i32, styled.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
 }
@@ -271,7 +272,7 @@ fn draw_shape(pm: &mut Pixmap, shape: &Shape, opts: &RenderOptions, patch: Optio
         }
         Shape::Blur { rect, radius } => {
             if let Some((x, y, w, h)) = rect.clamp_to(pm.width(), pm.height()) {
-                effects::blur_rect(pm, x, y, w, h, *radius);
+                effects::blur_rect(pm, x, y, w, h, (*radius).min(limits::BLUR));
             }
         }
         Shape::Pixelate { rect, block } => {
@@ -360,7 +361,7 @@ pub fn compose_canvas(canvas: &Canvas, work: &Pixmap) -> Result<Pixmap, RenderEr
         c.draw_pixmap(-(cx as i32), -(cy as i32), work.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
         c
     };
-    let pad = canvas.padding.max(0.0).round();
+    let pad = if canvas.padding.is_finite() { canvas.padding.clamp(0.0, limits::PADDING).round() } else { 0.0 };
     let plain = pad == 0.0 && canvas.radius <= 0.0 && canvas.shadow.is_none() && canvas.border.width <= 0.0 && canvas.background.is_none();
     if plain {
         return Ok(cropped);
@@ -376,8 +377,9 @@ pub fn compose_canvas(canvas: &Canvas, work: &Pixmap) -> Result<Pixmap, RenderEr
     if let Some(sh) = &canvas.shadow {
         let mut mask = Pixmap::new(ow, oh).ok_or(RenderError::Empty)?;
         mask.fill_path(&clip, &paint_fill(Color::BLACK), FillRule::Winding, Transform::identity(), None);
-        let shadow = effects::shadow_of(&mask, sh.blur, sh.color);
-        out.draw_pixmap(sh.offset[0].round() as i32, sh.offset[1].round() as i32, shadow.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+        let shadow = effects::shadow_of(&mask, sh.blur.min(limits::BLUR), sh.color);
+        let at = |v: f32| if v.is_finite() { v.clamp(-limits::OFFSET, limits::OFFSET).round() as i32 } else { 0 };
+        out.draw_pixmap(at(sh.offset[0]), at(sh.offset[1]), shadow.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
     }
     let paint = Paint {
         anti_alias: true,
@@ -418,6 +420,27 @@ mod tests {
 
     fn red_at(pm: &Pixmap, x: u32, y: u32) -> u8 {
         pm.pixel(x, y).unwrap().red()
+    }
+
+    /// A `.blitz` file is input from outside. Values no editor would write
+    /// must cost a bounded amount of memory, not gigabytes.
+    #[test]
+    fn hostile_values_from_a_project_file_are_bounded() {
+        let json = r##"{"blitz":1,"source":{"path":"s.png","width":16,"height":16},
+            "canvas":{"padding":1e30},
+            "layers":[
+              {"id":"a","kind":"rect","rect":{"x":2,"y":2,"w":8,"h":8},
+               "outline":{"width":1e30,"color":"#ffffff"},
+               "shadow":{"blur":4294967295,"offset":[1e30,-1e30],"color":"#000000"}},
+              {"id":"b","kind":"blur","rect":{"x":0,"y":0,"w":16,"h":16},"radius":4294967295},
+              {"id":"c","kind":"text","at":[1,1],"text":"x","font":{"size":1e30}}
+            ]}"##;
+        let doc: Document = serde_json::from_str(json).unwrap();
+        let side = 16 + 2 * limits::PADDING as u32;
+        assert_eq!(doc.output_size(), (side, side));
+        let source = Pixmap::new(16, 16).unwrap();
+        let work = render(&doc, &source, &RenderOptions { no_canvas: true, ..Default::default() }).unwrap();
+        assert_eq!((work.width(), work.height()), (16, 16));
     }
 
     #[test]
