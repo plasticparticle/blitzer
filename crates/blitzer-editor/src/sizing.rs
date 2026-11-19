@@ -9,6 +9,9 @@
 const HEADER_H: i32 = 47;
 /// The settings sidebar, shown on open (`max_sidebar_width`).
 const SIDEBAR_W: i32 = 340;
+/// The narrowest the sidebar gets (`min_sidebar_width`); the panel is
+/// tallest there, because its rows wrap.
+pub const SIDEBAR_MIN_W: i32 = 280;
 /// Free space around the image, so it does not touch the window edge.
 const PAD: i32 = 24;
 /// Smallest opening size. GTK widens it further if the header needs it.
@@ -28,6 +31,16 @@ pub fn initial_size(image: (u32, u32), screen: Option<((i32, i32), f64)>) -> (i3
     let want = (iw + SIDEBAR_W + PAD, ih + HEADER_H + PAD);
     let max = ((sw - 2 * EDGE).max(MIN.0), (sh - 2 * EDGE).max(MIN.1));
     (want.0.clamp(MIN.0, max.0), want.1.clamp(MIN.1, max.1))
+}
+
+/// Grows the opening height `h` so a panel `panel_h` tall fits under the
+/// header without scrolling, but never beyond the usable screen height.
+pub fn fit_panel(h: i32, panel_h: i32, screen: Option<((i32, i32), f64)>) -> i32 {
+    let max = match screen.filter(|((w, h), s)| *w > 0 && *h > 0 && *s > 0.0) {
+        Some(((_, sh), _)) => (sh - 2 * EDGE).max(MIN.1),
+        None => FALLBACK.1,
+    };
+    h.max((panel_h + HEADER_H).min(max))
 }
 
 /// The usable area and scale of the monitor the window will open on.
@@ -74,6 +87,17 @@ mod tests {
     fn hidpi_shots_open_at_their_on_screen_size() {
         // A 2x monitor: a 1600×1000 px shot covered 800×500 logical px.
         assert_eq!(initial_size((1600, 1000), Some(((1920, 1080), 2.0))), initial_size((800, 500), QHD));
+    }
+
+    #[test]
+    fn a_small_shot_opens_tall_enough_for_the_settings() {
+        let (_, h) = initial_size((300, 120), QHD);
+        assert_eq!(fit_panel(h, 900, QHD), 900 + HEADER_H);
+        // A tall shot already leaves room: unchanged.
+        assert_eq!(fit_panel(1200, 900, QHD), 1200);
+        // Never taller than the screen; the panel scrolls then.
+        assert_eq!(fit_panel(h, 5000, QHD), 1414 - 2 * EDGE);
+        assert_eq!(fit_panel(h, 5000, None), FALLBACK.1);
     }
 
     #[test]

@@ -57,7 +57,8 @@ pub fn build(app: &adw::Application, state: EditorState, source_changed: bool) -
         let st = state.borrow();
         (st.doc.source.width, st.doc.source.height)
     };
-    let (w, h) = crate::sizing::initial_size(image, crate::sizing::current_screen());
+    let screen = crate::sizing::current_screen();
+    let (w, h) = crate::sizing::initial_size(image, screen);
     window.set_default_size(w, h);
 
     let header = adw::HeaderBar::new();
@@ -168,7 +169,7 @@ pub fn build(app: &adw::Application, state: EditorState, source_changed: bool) -
     split.set_content(Some(&scroller));
     split.set_sidebar(Some(&panel_scroller));
     split.set_sidebar_position(gtk::PackType::End);
-    split.set_min_sidebar_width(280.0);
+    split.set_min_sidebar_width(crate::sizing::SIDEBAR_MIN_W as f64);
     split.set_max_sidebar_width(340.0);
     split.bind_property("show-sidebar", &panel_btn, "active").bidirectional().sync_create().build();
 
@@ -208,6 +209,10 @@ pub fn build(app: &adw::Application, state: EditorState, source_changed: bool) -
     connect_close(&ui);
 
     ui.refresh();
+    // Tall enough that no tool's settings need scrolling. Only the opening
+    // size: the window can still be made smaller afterwards.
+    let (w, h) = window.default_size();
+    window.set_default_size(w, crate::sizing::fit_panel(h, ui.tallest_panel(), screen));
     window.present();
     if source_changed {
         ui.toast("Source image changed since this project was saved");
@@ -236,6 +241,23 @@ impl Ui {
         self.syncing.set(false);
         self.sync_panel(false);
         self.area.queue_draw();
+    }
+
+    /// The natural height of the settings panel, over every tool's settings
+    /// at the narrowest sidebar width. Builds each tool's panel once, then
+    /// restores the active one.
+    fn tallest_panel(&self) -> i32 {
+        let current = self.state.borrow().tool;
+        let mut tallest = 0;
+        for tool in Tool::ALL {
+            self.state.borrow_mut().tool = tool;
+            self.sync_panel(true);
+            let (_, natural, _, _) = self.panel.measure(gtk::Orientation::Vertical, crate::sizing::SIDEBAR_MIN_W);
+            tallest = tallest.max(natural);
+        }
+        self.state.borrow_mut().tool = current;
+        self.sync_panel(true);
+        tallest
     }
 
     /// Rebuilds the settings panel if its target changed (or always, `force`).
