@@ -58,6 +58,16 @@ pub struct Args {
     /// Omarchy flag: stop if recording, otherwise exit 1 without starting.
     #[arg(long)]
     pub stop_recording: bool,
+    /// Omarchy flag: exit 0 if recording, 1 if not; starts and stops nothing.
+    /// Omarchy 4's bar indicator asks this.
+    #[arg(long)]
+    pub status: bool,
+    /// Omarchy 4 flag: record the whole output (same as `output`).
+    #[arg(long)]
+    pub fullscreen: bool,
+    /// Omarchy 4 flag: webcam overlay size, small | medium | large.
+    #[arg(long, value_name = "SIZE")]
+    pub webcam_size: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,6 +111,16 @@ fn parse_words(words: &[String]) -> Result<(Action, Option<RecordMode>, bool, Ve
 
 pub fn run(ctx: &Ctx, a: Args) -> Result<()> {
     let (action, mode, audio_word, compat_words) = parse_words(&a.words)?;
+    if a.status {
+        return match record::load_state() {
+            Some(_) => {
+                let s = record::status();
+                ctx.ok("record", serde_json::to_value(&s)?, |v| v["state"].as_str().unwrap_or("").to_string());
+                Ok(())
+            }
+            None => Err(Error::NotRecording),
+        };
+    }
     if a.stop_recording && record::load_state().is_none() {
         return Err(Error::NotRecording);
     }
@@ -160,7 +180,8 @@ pub fn run(ctx: &Ctx, a: Args) -> Result<()> {
         }
         Action::Start | Action::Toggle => {
             let mut compat_args: Vec<String> = compat_words;
-            for (flag, name) in [(a.with_desktop_audio, "--with-desktop-audio"), (a.with_microphone_audio, "--with-microphone-audio"), (a.with_webcam, "--with-webcam")] {
+            for (flag, name) in [(a.with_desktop_audio, "--with-desktop-audio"), (a.with_microphone_audio, "--with-microphone-audio"), (a.with_webcam, "--with-webcam"), (a.fullscreen, "--fullscreen")]
+            {
                 if flag {
                     compat_args.push(name.into());
                 }
@@ -170,6 +191,9 @@ pub fn run(ctx: &Ctx, a: Args) -> Result<()> {
             }
             if let Some(r) = &a.resolution {
                 compat_args.push(format!("--resolution={r}"));
+            }
+            if let Some(z) = &a.webcam_size {
+                compat_args.push(format!("--webcam-size={z}"));
             }
             let compat = blitzer_core::compat::screenrecord(&ctx.cfg, &compat_args)?;
             let mut req = if a.compat {
@@ -186,8 +210,13 @@ pub fn run(ctx: &Ctx, a: Args) -> Result<()> {
             if let Some(d) = compat.webcam_device {
                 std::env::set_var("BLITZER_WEBCAM_DEVICE", d);
             }
+            if let Some(z) = compat.webcam_size {
+                std::env::set_var("BLITZER_WEBCAM_SIZE", z);
+            }
             if let Some(m) = mode {
                 req.mode = m;
+            } else if a.fullscreen {
+                req.mode = RecordMode::Output;
             }
             if let Some(au) = &a.audio {
                 req.audio = match au.as_str() {

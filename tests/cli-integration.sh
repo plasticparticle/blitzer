@@ -80,6 +80,12 @@ cat > "$ROOT/bin/pkill" <<'EOF'
 #!/usr/bin/env bash
 echo "pkill $*" >> "$XDG_RUNTIME_DIR/pkill.log"
 EOF
+# Omarchy 4's bar IPC: logged, so the refresh is checked and the bar of the
+# developer's own session is never poked.
+cat > "$ROOT/bin/omarchy-shell" <<'EOF'
+#!/usr/bin/env bash
+echo "omarchy-shell $*" >> "$XDG_RUNTIME_DIR/omarchy-shell.log"
+EOF
 cat > "$ROOT/bin/gpu-screen-recorder" <<'EOF'
 #!/usr/bin/env bash
 echo "gsr $*" >> "$XDG_RUNTIME_DIR/gsr.log"
@@ -126,6 +132,8 @@ mp4=$(python3 -c "import json,sys;print(json.loads(sys.argv[1]).get('final_path'
 check "gsr region argument"        "$(cat "$XDG_RUNTIME_DIR/gsr.log")" '-w 640x480+0+0'
 check "gsr omarchy flags"          "$(cat "$XDG_RUNTIME_DIR/gsr.log")" '-fm cfr -fallback-cpu-encoding yes'
 check "waybar signalled"           "$(cat "$XDG_RUNTIME_DIR/pkill.log")" '-RTMIN+8 waybar'
+check "quickshell bar refreshed"   "$(cat "$XDG_RUNTIME_DIR/omarchy-shell.log")" '-q omarchy.indicators refresh'
+exits 0 "--status: 0 while recording" "$BLITZER" record --compat --status
 check "status is recording"        "$("$BLITZER" record status --json)" '"state":"recording"'
 check "waybar payload"             "$("$BLITZER" record status --json)" '"class":"recording"'
 fails_with "second start refused" already_recording "$BLITZER" record start -g "0,0 10x10" --json
@@ -137,6 +145,9 @@ check "record stops"               "$out" '"action":"stop"'
 check "idle after stop"            "$("$BLITZER" record status --json)" '"state":"idle"'
 fails_with "stop when idle errors" not_recording "$BLITZER" record stop --json
 exits 1 "--stop-recording exits nonzero when idle" "$BLITZER" record --compat --stop-recording
+exits 1 "--status: 1 when idle, starts nothing" "$BLITZER" record --compat --status
+check "still idle after --status"  "$("$BLITZER" record status --json)" '"state":"idle"'
+check "--fullscreen records the output" "$("$BLITZER" record --compat --fullscreen --dry-run --json)" '"mode":"output"'
 
 echo "== history"
 check "history lists both"         "$("$BLITZER" history --json -n 20)" "$(basename "$mp4")"

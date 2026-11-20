@@ -56,6 +56,8 @@ pub struct RecordCompat {
     /// `--stop-recording`: stop if running, otherwise exit 1 without starting.
     pub stop_only: bool,
     pub webcam_device: Option<String>,
+    /// `--webcam-size=small|medium|large`, as `s`/`m`/`l` (`record.webcam_size`).
+    pub webcam_size: Option<String>,
 }
 
 pub fn screenrecord(cfg: &Config, args: &[String]) -> Result<RecordCompat> {
@@ -66,17 +68,29 @@ pub fn screenrecord(cfg: &Config, args: &[String]) -> Result<RecordCompat> {
     let mut webcam_device = None;
     let mut resolution = None;
     let mut stop_only = false;
+    let mut webcam_size = None;
     for a in args {
         match a.as_str() {
             "--with-desktop-audio" => desktop = true,
             "--with-microphone-audio" => mic = true,
             "--with-webcam" => webcam = true,
             "--stop-recording" => stop_only = true,
+            // Omarchy 4 spells the whole-output recording as a flag.
+            "--fullscreen" => mode = RecordMode::Output,
             "audio" => {
                 desktop = true;
                 mic = true;
             }
             s if s.starts_with("--webcam-device=") => webcam_device = Some(s["--webcam-device=".len()..].to_string()),
+            s if s.starts_with("--webcam-size=") => {
+                webcam_size = match &s["--webcam-size=".len()..] {
+                    "small" | "s" => Some("s".to_string()),
+                    "medium" | "m" => Some("m".to_string()),
+                    "large" | "l" => Some("l".to_string()),
+                    // Omarchy falls back to its default size; so does blitzer.
+                    _ => None,
+                }
+            }
             s if s.starts_with("--resolution=") => resolution = Some(s["--resolution=".len()..].to_string()),
             s if !s.starts_with("--") => mode = s.parse()?,
             _ => {}
@@ -91,7 +105,7 @@ pub fn screenrecord(cfg: &Config, args: &[String]) -> Result<RecordCompat> {
     };
     req.webcam = webcam;
     req.resolution = resolution;
-    Ok(RecordCompat { request: req, stop_only, webcam_device })
+    Ok(RecordCompat { request: req, stop_only, webcam_device, webcam_size })
 }
 
 #[cfg(test)]
@@ -141,5 +155,17 @@ mod tests {
         assert_eq!(r.request.mode, RecordMode::Output);
         assert_eq!(r.request.audio, AudioMode::Both);
         assert_eq!(screenrecord(&cfg, &["--with-desktop-audio".into()]).unwrap().request.audio, AudioMode::System);
+    }
+
+    #[test]
+    fn omarchy_4_flags() {
+        let cfg = Config::default();
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let r = screenrecord(&cfg, &args(&["--fullscreen", "--with-webcam", "--webcam-size=large"])).unwrap();
+        assert_eq!(r.request.mode, RecordMode::Output);
+        assert!(r.request.webcam);
+        assert_eq!(r.webcam_size.as_deref(), Some("l"));
+        assert_eq!(screenrecord(&cfg, &args(&["--webcam-size=huge"])).unwrap().webcam_size, None);
+        assert_eq!(screenrecord(&cfg, &args(&[])).unwrap().request.mode, RecordMode::Region);
     }
 }

@@ -74,8 +74,8 @@ window snapping and the desktop integrations need Hyprland.
 - Screen recordings of a region or output, with desktop audio, microphone
   or both, as video or GIF.
 - A webcam picture-in-picture overlay.
-- Waybar's recording indicator shows it, as with Omarchy's own recorder
-  (Omarchy 4's Quickshell bar not yet).
+- The bar's recording indicator shows it, as with Omarchy's own recorder:
+  Waybar, and Omarchy 4's Quickshell bar.
 
 **Find again**
 - A history of every capture, searchable by title, app, tag and recognised
@@ -144,6 +144,7 @@ blitzer capture window --edit       # active window, straight into the editor
 blitzer record start region --audio both
 blitzer record stop
 blitzer record start region --gif
+blitzer record start output --webcam # with the webcam picture-in-picture
 blitzer ocr region --copy           # grab text
 blitzer edit                        # annotate the last capture
 blitzer history search invoice      # full-text over titles, apps, tags, OCR
@@ -156,6 +157,16 @@ else) and `--dry-run` (prints what it would do, changes nothing), so blitzer
 fits into Hyprland bindings, walker and shell scripts. Exit codes are
 stable: 0 ok, 1 error, 2 usage, 3 selection cancelled, 4 tool missing,
 5 daemon unreachable.
+
+### Webcam overlay
+
+Recording with `--webcam` (or Omarchy's "with webcam" screen recording, which
+blitzer handles once `blitzer-install` is set up) puts your camera in a
+corner of the screen, where the recording picks it up. Drag it to move it,
+scroll to resize, `m` mirrors, `s` cycles round/circle/square, `Escape`
+closes it; it also closes when the recording stops. `record.webcam = true`
+makes it the default, and `record.webcam_corner` and `record.webcam_size`
+set where and how big it opens.
 
 ### Configuration
 
@@ -189,7 +200,7 @@ supports both generations and picks at install and run time.
 | `OMARCHY_SCREENSHOT_EDITOR` | set to `blitzer-editor` (through `hl.env` on Omarchy 4), so Omarchy's own screenshot flow opens blitzer's editor |
 | Omarchy's capture menu | before Omarchy 4: `~/.config/omarchy/extensions/menu.sh`, set up by the installer. On Omarchy 4 the menu extends through `omarchy-menu.jsonc`; the installer does not edit it and tells you so |
 | `~/.local/bin` shims (opt-in, `--shim`) | argument-compatible `omarchy-capture-screenshot` / `-screenrecording` / `-text-extraction` |
-| Recording indicator | blitzer runs the same `gpu-screen-recorder` and sends Waybar's `RTMIN+8` signal, so the stock Waybar indicator works. Omarchy 4's Quickshell bar is not refreshed yet |
+| Recording indicator | blitzer runs the same `gpu-screen-recorder` and, on every start and stop, sends Waybar's `RTMIN+8` signal and Omarchy 4's `omarchy-shell -q omarchy.indicators refresh`, so either bar's stock indicator follows it. With `--shim`, the indicator's `--status` query is answered by blitzer |
 
 Nothing under `~/.local/share/omarchy` is modified: `omarchy-update`
 overwrites that directory, so anything written there would be silently
@@ -222,12 +233,11 @@ documents the service for third parties.
 ### Status
 
 The libraries and the CLI are tested end to end: unit, golden image,
-stubbed-tool CLI runs, a live D-Bus session, editor startup. The editor runs
-on Omarchy 4 and has been checked by screenshot there, but its mouse
-interactions (dragging handles, typing on the canvas) are covered by unit
-tests of the editor state, not by driving a real pointer. The other Wayland
-surfaces (overlay, pin, webcam) compile but have never run against a
-compositor. ARCHITECTURE.md §8 says exactly what is proven and §10 lists the
+stubbed-tool CLI runs, a live D-Bus session, editor startup. The editor is
+in daily use on Omarchy 4 with a real mouse; its interactions are also
+covered by unit tests of the editor state, though no automated test drives
+the pointer. The other Wayland surfaces (overlay, pin, webcam) compile but
+have not been verified against a compositor. ARCHITECTURE.md §8 says exactly what is proven and §10 lists the
 gaps.
 
 ### Deliberately not here

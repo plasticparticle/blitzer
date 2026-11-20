@@ -142,7 +142,23 @@ fn checks() -> Vec<Check> {
     });
 
     out.push(bindings_check());
+    out.push(bar_check());
     out
+}
+
+/// Whether Omarchy 4's Quickshell bar takes the refresh call blitzer sends
+/// when a recording starts or stops. Sent for real: it only makes the
+/// indicator re-read the recording state.
+fn bar_check() -> Check {
+    const NAME: &str = "bar recording indicator";
+    if which("omarchy-shell").is_none() {
+        return Check::skip(NAME, "no omarchy-shell (before Omarchy 4): Waybar's RTMIN signal is used");
+    }
+    match std::process::Command::new("omarchy-shell").args(["omarchy.indicators", "refresh"]).stdin(std::process::Stdio::null()).output() {
+        Ok(o) if o.status.success() => Check::pass(NAME, "Quickshell bar answers omarchy.indicators refresh"),
+        Ok(o) => Check::fail(NAME, format!("omarchy-shell omarchy.indicators refresh failed: {}", String::from_utf8_lossy(&o.stderr).trim())),
+        Err(e) => Check::fail(NAME, format!("could not run omarchy-shell: {e}")),
+    }
 }
 
 pub fn doctor() -> Doctor {

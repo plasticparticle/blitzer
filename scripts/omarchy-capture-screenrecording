@@ -3,5 +3,8 @@
 #
 # Same flags: [--with-desktop-audio] [--with-microphone-audio] [--with-webcam]
 # [--webcam-device=<dev>] [--resolution=<WxH>] [--stop-recording]
-# First call starts, second call stops. Sends Waybar signal RTMIN+8 like Omarchy.
+# [--fullscreen] [--webcam-size=small|medium|large] [--status] (Omarchy 4)
+# First call starts, second call stops; --status only answers (exit 0 while
+# recording), which is what Omarchy 4's bar indicator asks. Refreshes the
+# bar like Omarchy: Waybar RTMIN+8, or omarchy-shell on Omarchy 4.
 exec blitzer record --compat "$@"

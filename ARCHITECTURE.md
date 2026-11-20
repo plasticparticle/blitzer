@@ -235,7 +235,7 @@ against the scripts vendored in `compat/omarchy-reference/`.
 | `OMARCHY_SCREENSHOT_DIR`, `OMARCHY_SCREENRECORD_DIR`, `XDG_PICTURES_DIR`, `XDG_VIDEOS_DIR` | Read in that precedence, with `user-dirs.dirs` parsed like Omarchy does; config can override, `--out` wins over everything. |
 | `omarchy-notification-send <glyph> <headline> [description] [opts]` | Used when present, `notify-send` with the same `glyph + 4 spaces` summary convention otherwise. Text after a capture: **"Geblitzt."** Clicking it (or its **Edit** button) runs `blitzer edit --editor <editor> <file>`, as Omarchy's own toast offers the editor: on Omarchy 4 through `--action Edit … --with <file>`, which the shell runs itself; with `notify-send` or the pre-4 wrapper, a detached `sh` waits on `-A default=Edit`. In compat mode `capture.actions` containing `edit` opens the editor straight away as well. |
 | Editor window | The installer's Lua block adds `o.window("^org\\.omarchy\\.Blitzer\\.Editor$", { float = true, center = true, pin = true })`, so the editor floats above the tiled windows on every workspace until closed. The editor picks its own opening size (`blitzer-editor/src/sizing.rs`): the screenshot at its on-screen size (pixels ÷ the focused monitor's scale) plus header and sidebar, capped at the monitor's usable area from `hyprctl monitors` (`reserved` subtracted). The `.conf` layout gets no rule: Hyprland changed `windowrule` syntax within the pre-4 range, and a wrong line is a config error banner. No `doctor` check covers the rule yet. |
-| Waybar `custom/screenrecording-indicator` (signal 8) | The stock module greps for a live `gpu-screen-recorder`; blitzer spawns exactly that binary and sends `pkill -RTMIN+8 waybar` on every state change, so it keeps working untouched. **Omarchy 4 replaced Waybar with a Quickshell bar**, whose indicator detects the same process but refreshes through `omarchy-shell -q omarchy.indicators refresh`. blitzer still only sends the Waybar signal, so on Omarchy 4 the indicator is correct but not prompt. |
+| Waybar `custom/screenrecording-indicator` (signal 8) | The stock module greps for a live `gpu-screen-recorder`; blitzer spawns exactly that binary and sends `pkill -RTMIN+8 waybar` on every state change, so it keeps working untouched. **Omarchy 4 replaced Waybar with a Quickshell bar**, whose indicator detects the same process but refreshes through `omarchy-shell -q omarchy.indicators refresh`. blitzer sends both on every state change (`record::signal_waybar`), so either bar updates at once; `blitzer doctor` sends the Quickshell call for real to check it is answered. The indicator then asks `omarchy-capture-screenrecording --status`; with the shim installed blitzer answers that (exit 0 while recording, nothing started), and it understands Omarchy 4's `--fullscreen` and `--webcam-size=` too. |
 | `hyprpicker -r -z` | The frozen-frame trick, kept alive until grim has captured. |
 | Theme `~/.local/state/omarchy/current/theme/` (`~/.config/omarchy/current/theme/` before Omarchy 4; both accepted) | `core::theme` reads `colors.toml` (`mode`, `accent`, `background`, `foreground`, `selection`, named colours), else `alacritty.toml`, else `waybar.css`. `mode = "light"` marks a light theme; a `light.mode` marker file is the pre-4 signal, and the background's luminance is the last resort. |
 | `hyprctl` | `clients -j`, `monitors -j`, `cursorpos -j`, `activewindow -j`, `keyword`, `dispatch`, over `$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket.sock` directly, with the `hyprctl` binary as fallback. |
@@ -478,7 +478,7 @@ What runs, and what it actually proves:
 |---|---|---|
 | Unit | `cargo test -p blitzer-core --all-features` | filename convention, path precedence, theme parsing (against the real vendored Omarchy themes), `hyprctl` JSON parsing and window snapping, recorder argument construction, compat argument mapping (current *and* legacy spelling), click-snap rule, OCR TSV parsing, PII classification, scroll offset/stitch. |
 | Golden image | `cargo test -p blitzer-annotate` | the renderer, byte-exactly. Fixtures under `crates/blitzer-annotate/tests/golden/` cover shapes, redaction effects, canvas crop/padding/shadow/border, text/steps/callouts, every callout style, layer styles and magnifier lenses. Text tests pin `BLITZER_FONT_FILE` so they do not depend on the runner's fonts; on mismatch the actual PNG is written to `tests/golden/actual/` and uploaded by CI. Regenerate with `BLITZER_UPDATE_GOLDEN=1`. |
-| CLI end-to-end | `tests/cli-integration.sh` | 40 assertions with grim, slurp, wl-copy, pkill and gpu-screen-recorder replaced by stubs that record their invocation: argument construction, the whole recording state machine (start → pause → resume → stop, double-start refusal, stop-when-idle), Waybar signalling, history and search, the `.blitz` render path including an unknown layer kind, `--json` shapes, and every documented exit code. |
+| CLI end-to-end | `tests/cli-integration.sh` | 45 assertions with grim, slurp, wl-copy, pkill and gpu-screen-recorder replaced by stubs that record their invocation: argument construction, the whole recording state machine (start → pause → resume → stop, double-start refusal, stop-when-idle), Waybar signalling, history and search, the `.blitz` render path including an unknown layer kind, `--json` shapes, and every documented exit code. |
 | D-Bus | `dbus-run-session -- tests/dbus-integration.sh` | 15 assertions against a live daemon on a private session bus: the four interfaces, signals, properties, that a state change made by the *CLI* still reaches D-Bus subscribers as `StateChanged` + `PropertiesChanged`, and that a missing tool surfaces as a D-Bus error. |
 | Editor startup | `tests/editor-smoke.sh` | that `blitzer-editor` constructs its whole window — header bar, tool group, colour swatches, CSS provider, gestures, canvas — against a real GDK backend (`broadway`, which needs no display server), survives, paints the image onto its canvas, logs no GTK criticals, and exits on SIGTERM. It does *not* click anything. |
 | Installer | `tests/install-test.sh` | that `blitzer-install` writes to the bindings file the fake HOME presents (Lua for Omarchy 4, `.conf` before it), is idempotent, cleans a block left in the other layout, and that `--remove` reverses it without touching the user's own lines. The installer's whole failure mode is writing somewhere nothing reads, which no other test can see. |
@@ -497,7 +497,8 @@ on it.
 What is **not** covered by any test, and must be checked by hand on real
 hardware: everything that needs a compositor or a camera — the sctk overlay's
 mapping, snapping and keyboard handling, the pin window, the GTK editor's
-interaction, the webcam overlay's v4l2 path, and gpu-screen-recorder actually
+interaction (in daily use on Omarchy 4 with a real mouse, but not driven by a
+test), the webcam overlay's v4l2 path, and gpu-screen-recorder actually
 encoding. The per-crate READMEs of `blitzer-overlay`, `blitzer-pin`,
 `blitzer-editor` and `blitzer-cam` each state this explicitly.
 
@@ -521,11 +522,11 @@ encoding. The per-crate READMEs of `blitzer-overlay`, `blitzer-pin`,
 
 Stated plainly rather than left to be discovered:
 
-- **Almost no runtime verification of the GUIs.** The editor is known to
-  start and construct its UI; nothing has ever *clicked* anything, and the
-  overlay, pin and cam binaries have never run against a compositor at all.
-  Expect first-run bugs in the overlay's coordinate handling on scaled or
-  multi-monitor layouts, and in the editor's in-place typing (input methods, focus).
+- **Little runtime verification of the GUIs.** The editor is in daily use
+  with a real mouse on Omarchy 4, but no automated test drives its pointer.
+  The overlay, pin and cam binaries have not been verified against a
+  compositor. Expect first-run bugs in the overlay's coordinate handling on
+  scaled or multi-monitor layouts.
 - **HiDPI in the overlay and pin.** Both draw at logical size with buffer
   scale 1, so on a 2× display they are upscaled by the compositor. The
   capture itself is unaffected (grim works in layout coordinates and the

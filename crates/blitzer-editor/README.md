@@ -79,7 +79,8 @@ menu shows the shortcuts in its labels rather than through `gtk_application_set_
 
 ## Untested
 
-Pointer interaction has not been driven by a test: dragging and editing text,
+The editor is used daily with a real mouse on Omarchy 4, but pointer
+interaction has not been driven by an automated test: dragging and editing text,
 the panel's switches, colour and font dialogs, drag thresholds, Ctrl+scroll
 zoom, the discard dialog, clipboard/notification side effects and the history
 DB update on save.

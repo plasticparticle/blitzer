@@ -256,9 +256,20 @@ fn clear_state() {
     let _ = std::fs::remove_file(state_file());
 }
 
-/// Sends Omarchy's Waybar refresh signal (`pkill -RTMIN+N waybar`).
+/// Tells the bar that the recording state changed, so its indicator
+/// updates: Waybar (before Omarchy 4) by `pkill -RTMIN+N waybar`, Omarchy 4's
+/// Quickshell bar by `omarchy-shell -q omarchy.indicators refresh`. Its
+/// indicator then asks `omarchy-capture-screenrecording --status`, which
+/// sees blitzer's gpu-screen-recorder (or, with the shim, asks blitzer).
+/// Both are best effort; whichever bar is not running ignores its call.
 pub fn signal_waybar(n: u32) {
-    let _ = Command::new("pkill").arg(format!("-RTMIN+{n}")).arg("waybar").stdout(Stdio::null()).stderr(Stdio::null()).status();
+    let quiet = |c: &mut Command| {
+        let _ = c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    };
+    quiet(Command::new("pkill").arg(format!("-RTMIN+{n}")).arg("waybar"));
+    if tools::which("omarchy-shell").is_some() {
+        quiet(Command::new("omarchy-shell").args(["-q", "omarchy.indicators", "refresh"]));
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -321,7 +332,7 @@ pub fn plan(cfg: &Config, req: RecordRequest) -> Result<RecordPlan> {
         },
         format!("spawn: {}", argv.join(" ")),
         format!("write state {}", state_file().display()),
-        format!("pkill -RTMIN+{} waybar", cfg.record.waybar_signal),
+        format!("pkill -RTMIN+{} waybar; omarchy-shell -q omarchy.indicators refresh", cfg.record.waybar_signal),
     ];
     Ok(RecordPlan { request: req, backend, path, final_path, argv, tools: tools_needed, steps, warnings })
 }
@@ -625,6 +636,12 @@ pub fn resume() -> Result<RecordingState> {
     Ok(st)
 }
 
+/// `s`, `m` or `l`: `BLITZER_WEBCAM_SIZE` (set by `record --compat
+/// --webcam-size=…`) over `record.webcam_size`.
+fn webcam_size(cfg: &Config) -> String {
+    std::env::var("BLITZER_WEBCAM_SIZE").ok().filter(|s| matches!(s.as_str(), "s" | "m" | "l")).unwrap_or_else(|| cfg.record.webcam_size.clone())
+}
+
 /// Webcam picture-in-picture. Prefers `blitzer-cam` (native layer-shell
 /// surface); falls back to exactly what Omarchy does today: an `ffplay`
 /// window titled `WebcamOverlay`, which Omarchy's Hyprland rules float and
@@ -634,7 +651,7 @@ pub fn start_webcam_overlay(cfg: &Config, monitors: &[hypr::Monitor]) -> Option<
     let device = std::env::var("BLITZER_WEBCAM_DEVICE").ok().or_else(detect_webcam);
     if let Some(bin) = tools::which("blitzer-cam") {
         let mut c = Command::new(bin);
-        c.args(["--corner", &cfg.record.webcam_corner, "--size", &cfg.record.webcam_size]);
+        c.args(["--corner", &cfg.record.webcam_corner, "--size", &webcam_size(cfg)]);
         if let Some(d) = &device {
             c.args(["--device", d]);
         }
@@ -643,7 +660,7 @@ pub fn start_webcam_overlay(cfg: &Config, monitors: &[hypr::Monitor]) -> Option<
     let device = device?;
     tools::which("ffplay")?;
     let scale = monitors.iter().find(|m| m.focused).map(|m| m.scale).unwrap_or(1.0);
-    let base = match cfg.record.webcam_size.as_str() {
+    let base = match webcam_size(cfg).as_str() {
         "s" => 240.0,
         "l" => 480.0,
         _ => 360.0,
