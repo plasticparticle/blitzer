@@ -160,13 +160,15 @@ stable: 0 ok, 1 error, 2 usage, 3 selection cancelled, 4 tool missing,
 
 ### Webcam overlay
 
-Recording with `--webcam` (or Omarchy's "with webcam" screen recording, which
-blitzer handles once `blitzer-install` is set up) puts your camera in a
-corner of the screen, where the recording picks it up. Drag it to move it,
-scroll to resize, `m` mirrors, `s` cycles round/circle/square, `Escape`
-closes it; it also closes when the recording stops. `record.webcam = true`
-makes it the default, and `record.webcam_corner` and `record.webcam_size`
-set where and how big it opens.
+Recording with `--webcam` puts your camera in a corner of the screen, where
+the recording picks it up; it closes when the recording stops. Omarchy's own
+"with webcam" screen recording goes through blitzer too once
+`blitzer-install --shim` is set up. Drag the overlay to move it, scroll to
+resize, `m` mirrors, `s` cycles rounded/circle/square, `Escape` closes it.
+`record.webcam = true` makes it the default, and `record.webcam_corner` and
+`record.webcam_size` set where and how big it opens. The overlay
+(`blitzer-cam`) has not been verified on a compositor yet; without it,
+blitzer falls back to an `ffplay` window as Omarchy does.
 
 ### Configuration
 
