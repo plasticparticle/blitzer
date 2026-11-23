@@ -430,7 +430,8 @@ with stated limits; **rejected** = not built, with the reason.
 | Stamps / sticker library | degraded | `image` layer from any PNG; no bundled asset store (non-goal). |
 | Capture history / library | native | SQLite + thumbnails; `history` verb; editor gallery. |
 | Tags, search | native | tags table, FTS5 over title/app/OCR. |
-| Grab text (OCR) | composed (feature `ocr`) | `tesseract` CLI; region or file; to clipboard. |
+| Grab text (OCR) | composed (feature `ocr`) | `tesseract` CLI; region or file; to clipboard. In the editor, the Copy text tool (`G`) reads a dragged area of the source (greyed, inverted if light on dark, enlarged 2×) off the main thread and highlights the words found. Requested languages that are not installed are left out rather than passed on, because tesseract carries on without them and misreads every character it lacks data for. |
+| OCR languages | composed | The editor's sidebar switches; one that is not installed is installed through `pkexec` and pacman, apt or dnf (`ocr::install_command`), and the choice is written to `[ocr] lang` with `toml_edit`, keeping the user's comments, so the key binding uses it too. |
 | OCR index of all captures | native, **off by default** | privacy: opt-in. |
 | Redaction assist (emails/tokens) | native (feature `redact`) | Regex over OCR word boxes → proposed `pixelate` layers. |
 | Redaction assist (faces) | rejected | Needs ONNX model + runtime; too heavy for this iteration. |
@@ -476,7 +477,7 @@ What runs, and what it actually proves:
 
 | Layer | Command | Proves |
 |---|---|---|
-| Unit | `cargo test -p blitzer-core --all-features` | filename convention, path precedence, theme parsing (against the real vendored Omarchy themes), `hyprctl` JSON parsing and window snapping, recorder argument construction, compat argument mapping (current *and* legacy spelling), click-snap rule, OCR TSV parsing, PII classification, scroll offset/stitch. |
+| Unit | `cargo test -p blitzer-core --all-features` | filename convention, path precedence, theme parsing (against the real vendored Omarchy themes), `hyprctl` JSON parsing and window snapping, recorder argument construction, compat argument mapping (current *and* legacy spelling), click-snap rule, OCR TSV parsing and language fallback, the config writer keeping comments, PII classification, scroll offset/stitch. |
 | Golden image | `cargo test -p blitzer-annotate` | the renderer, byte-exactly. Fixtures under `crates/blitzer-annotate/tests/golden/` cover shapes, redaction effects, canvas crop/padding/shadow/border, text/steps/callouts, every callout style, layer styles and magnifier lenses. Text tests pin `BLITZER_FONT_FILE` so they do not depend on the runner's fonts; on mismatch the actual PNG is written to `tests/golden/actual/` and uploaded by CI. Regenerate with `BLITZER_UPDATE_GOLDEN=1`. |
 | CLI end-to-end | `tests/cli-integration.sh` | 45 assertions with grim, slurp, wl-copy, pkill and gpu-screen-recorder replaced by stubs that record their invocation: argument construction, the whole recording state machine (start → pause → resume → stop, double-start refusal, stop-when-idle), Waybar signalling, history and search, the `.blitz` render path including an unknown layer kind, `--json` shapes, and every documented exit code. |
 | D-Bus | `dbus-run-session -- tests/dbus-integration.sh` | 15 assertions against a live daemon on a private session bus: the four interfaces, signals, properties, that a state change made by the *CLI* still reaches D-Bus subscribers as `StateChanged` + `PropertiesChanged`, and that a missing tool surfaces as a D-Bus error. |
