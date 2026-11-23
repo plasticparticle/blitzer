@@ -554,6 +554,23 @@ fn draw(ui: &Ui, cr: &cairo::Context, w: i32, h: i32) {
         }
     }
     if let Some((_, surface)) = &view.surface {
+        // A soft shadow and a hairline set the image off the canvas: a dark
+        // screenshot on a dark theme otherwise has no visible edge at all.
+        let (iw, ih) = (surface.width() as f64 * zoom, surface.height() as f64 * zoom);
+        let _ = cr.save();
+        for i in 1..=12 {
+            let d = i as f64;
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.035 * (13.0 - d) / 12.0);
+            cr.rectangle(ox - d, oy - d + 3.0, iw + 2.0 * d, ih + 2.0 * d);
+            let _ = cr.fill();
+        }
+        let fg = core_color(st.palette.foreground);
+        set_color(cr, fg, 0.22);
+        cr.set_line_width(1.0);
+        cr.rectangle(ox - 0.5, oy - 0.5, iw + 1.0, ih + 1.0);
+        let _ = cr.stroke();
+        let _ = cr.restore();
+
         let _ = cr.save();
         cr.translate(ox, oy);
         cr.scale(zoom, zoom);

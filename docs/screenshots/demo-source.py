@@ -12,7 +12,11 @@ DIR/bubbles.png (a plain backdrop with targets, for bubbles.blitz). Then:
     blitzer edit DIR/demo.blitz --export docs/screenshots/annotated.png
     blitzer edit DIR/bubbles.blitz --export docs/screenshots/bubbles.png
 
-editor.png is a grim capture of the editor window open on DIR/demo.png.
+editor.png is the editor window open on DIR/demo.blitz, Text bubble tool
+active, resized to 1960x1100 so the canvas shows around the image, captured
+with grim as DIR/editor-window.png and framed by editor-frame.blitz:
+
+    blitzer edit DIR/editor-frame.blitz --export docs/screenshots/editor.png
 """
 import random
 import sys

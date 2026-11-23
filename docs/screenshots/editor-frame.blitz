@@ -1,0 +1,26 @@
+{
+  "blitz": 1,
+  "source": {
+    "path": "editor-window.png",
+    "width": 1960,
+    "height": 1100
+  },
+  "canvas": {
+    "background": "#c0caf5",
+    "padding": 48,
+    "radius": 14,
+    "shadow": {
+      "blur": 28,
+      "offset": [
+        0,
+        12
+      ],
+      "color": "#00000080"
+    },
+    "border": {
+      "width": 0,
+      "color": "#00000000"
+    }
+  },
+  "layers": []
+}
