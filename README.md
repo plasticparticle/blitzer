@@ -12,7 +12,7 @@ tools and theme instead of bringing its own.
 *Blitzer* is German for a speed camera: the thing that photographs you when
 you least expect it. The notification after a capture reads **"Geblitzt."**
 
-![A screenshot annotated with blitzer: a magnifier lens on a chart spike, a speech bubble, a thought bubble, numbered steps, an arrow with a label, and a blurred token field](docs/screenshots/annotated.png)
+![The blitzer editor: the tool bar along the top, the annotated screenshot in the middle, and the settings of the active tool in the sidebar](docs/screenshots/editor.png)
 
 ## Install
 
@@ -56,6 +56,9 @@ window snapping and the desktop integrations need Hyprland.
 - Pin a capture as a floating window on top of everything.
 
 **Annotate**
+
+![What an export looks like: a screenshot annotated with blitzer: a magnifier lens on a chart spike, a speech bubble, a thought bubble, numbered steps, an arrow with a label, and a blurred token field](docs/screenshots/annotated.png)
+
 - Arrows, lines, rectangles, ellipses, freehand, highlighter.
 - Text typed directly on the image, exactly as it will be exported.
 - Text bubbles in six styles: speech, oval, thought, shout, box with arrow,
@@ -90,8 +93,6 @@ window snapping and the desktop integrations need Hyprland.
 Press the same recording binding again to stop a recording.
 
 ### The editor
-
-![The blitzer editor: the tool bar along the top, the annotated screenshot in the middle, and the settings of the active tool in the sidebar](docs/screenshots/editor.png)
 
 **Opening it.** Click the "Geblitzt." notification, run `blitzer edit` for
 the last capture, or add `"edit"` to `capture.actions` in the config so that
