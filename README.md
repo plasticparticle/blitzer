@@ -50,7 +50,8 @@ window snapping and the desktop integrations need Hyprland.
   freezes the screen and snaps to windows.
 - Saved, copied to the clipboard and announced with a notification in one
   step. Optionally straight into the editor.
-- Text recognition (OCR): select an area, get its text on the clipboard.
+- Text recognition (OCR): select an area, get its text on the clipboard,
+  from a key binding or with the editor's Copy text tool.
 - Full-page capture of a web page.
 - Pin a capture as a floating window on top of everything.
 
@@ -102,7 +103,7 @@ and floats above your other windows while you edit.
 rectangle (`R`), ellipse (`E`), freehand (`P`), highlighter (`H`), text with
 a background box (`T`), text bubble (`U`), auto-numbered step (`S`), blur
 (`B`), pixelate (`X`), sampled fill/remove (`F`), spotlight (`O`), magnifier
-(`M`), crop (`C`).
+(`M`), copy text (`G`), crop (`C`).
 
 - **Drawing.** Drag on the image. What you see while dragging is what you
   get.
@@ -112,6 +113,11 @@ a background box (`T`), text bubble (`U`), auto-numbered step (`S`), blur
   finishes. One edit is one undo step.
 - **Text bubbles.** Drag from the spot to point at to where the bubble goes,
   or just click. The bubble grows with its text; a handle moves the tail.
+- **Copy text.** Drag over text in the screenshot and it is on the
+  clipboard; click without dragging for all of it. The words found are
+  highlighted. The sidebar picks the languages: switching on one that is not
+  installed installs it (your password is asked for), and the choice is
+  what the OCR key binding uses too.
 - **Moving and resizing.** Drag a layer's corner handles (or a line's ends)
   whatever tool is active. Text, steps, bubbles and the area tools
   (magnifier, blur, pixelate, fill/remove, spotlight) also move when you

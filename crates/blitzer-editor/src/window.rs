@@ -301,6 +301,7 @@ impl Ui {
         {
             let mut st = self.state.borrow_mut();
             st.tool = tool;
+            self.view.borrow_mut().ocr_words.clear();
             if tool != Tool::Select {
                 st.selected = None;
             }

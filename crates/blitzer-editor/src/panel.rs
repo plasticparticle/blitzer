@@ -45,7 +45,11 @@ fn build_groups(ui: &Rc<Ui>) -> Vec<adw::PreferencesGroup> {
     };
     let weak = Rc::downgrade(ui);
     let (Some(target), Some(layer)) = (target, layer) else {
-        return vec![hint_group(&weak, tool, has_crop)];
+        let mut groups = vec![hint_group(&weak, tool, has_crop)];
+        if tool == Tool::Ocr {
+            groups.push(crate::ocr_tool::languages_group(&weak));
+        }
+        return groups;
     };
     let Some(kind) = Tool::for_shape(&layer.shape) else {
         let group = adw::PreferencesGroup::new();
@@ -349,6 +353,7 @@ fn hint_group(ui: &Weak<Ui>, tool: Tool, has_crop: bool) -> adw::PreferencesGrou
                 group.add(&row);
             }
         }
+        Tool::Ocr => group.set_description(Some("Drag over text in the screenshot to copy it. Click without dragging to copy all of it. The words found are highlighted.")),
         _ => group.set_description(Some("Click a layer to edit its settings. Double-click text to change it.")),
     }
     group

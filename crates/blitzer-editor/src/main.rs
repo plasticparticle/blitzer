@@ -5,6 +5,7 @@
 //! ```
 
 mod canvas;
+mod ocr_tool;
 mod panel;
 mod sizing;
 mod state;

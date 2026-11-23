@@ -280,6 +280,29 @@ pub struct Profile {
 }
 
 impl Config {
+    /// Sets `[ocr] lang` in the config file at `path`, keeping everything
+    /// else in it (comments, order, other values) as it is. Creates the file
+    /// if there is none. Used by the editor's language switches.
+    pub fn set_ocr_lang(path: &Path, lang: &str) -> Result<()> {
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(Error::io(path, e)),
+        };
+        let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e| Error::Config(format!("{}: {e}", path.display())))?;
+        if !doc.contains_table("ocr") {
+            doc["ocr"] = toml_edit::table();
+        }
+        doc["ocr"]["lang"] = toml_edit::value(lang);
+        let out = doc.to_string();
+        // Never write a file blitzer itself could not load again.
+        Self::parse(&out).map_err(|e| Error::Config(format!("{}: {e}", path.display())))?;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| Error::io(dir, e))?;
+        }
+        std::fs::write(path, out).map_err(|e| Error::io(path, e))
+    }
+
     pub fn load_default() -> Result<Config> {
         Self::load(&crate::paths::config_file())
     }
@@ -335,5 +358,22 @@ mod tests {
         let c = Config::parse("[[profile]]\nname = \"doc\"\n[profile.capture]\ndelay_ms = 3000").unwrap();
         assert_eq!(c.profile("doc").unwrap().capture.delay_ms, 3000);
         assert!(c.profile("nope").is_none());
+    }
+
+    #[test]
+    fn setting_the_ocr_language_keeps_the_rest_of_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "# mine\n[capture]\nactions = [\"save\"] # keep\n\n[ocr]\nlang = \"eng\"\nengine = \"tesseract\"\n").unwrap();
+        Config::set_ocr_lang(&path, "deu+eng").unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("# mine") && text.contains("# keep"), "{text}");
+        let c = Config::load(&path).unwrap();
+        assert_eq!(c.ocr.lang, "deu+eng");
+        assert_eq!(c.capture.actions.len(), 1);
+
+        let fresh = dir.path().join("sub/new.toml");
+        Config::set_ocr_lang(&fresh, "fra").unwrap();
+        assert_eq!(Config::load(&fresh).unwrap().ocr.lang, "fra");
     }
 }

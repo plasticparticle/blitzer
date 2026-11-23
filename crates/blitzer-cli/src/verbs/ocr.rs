@@ -79,11 +79,11 @@ pub fn run(ctx: &Ctx, a: Args) -> Result<()> {
     if a.index && !temporary {
         if let Ok(db) = blitzer_core::history::HistoryDb::open_default() {
             if let Ok(Some(e)) = db.find_by_path(&file) {
-                let _ = db.set_ocr(e.id, &lang, &res.text);
+                let _ = db.set_ocr(e.id, &res.lang, &res.text);
             }
         }
     }
-    let mut v = serde_json::json!({"file": file, "lang": lang, "text": res.text, "words": res.words, "copied": copied});
+    let mut v = serde_json::json!({"file": file, "lang": res.lang, "text": res.text, "words": res.words, "copied": copied});
     #[cfg(feature = "redact")]
     {
         if a.redact || a.apply_redactions {

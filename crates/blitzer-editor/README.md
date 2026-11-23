@@ -25,6 +25,7 @@ blitzer-editor <FILE.png | FILE.blitz> [--export OUT.png] [--compat]
 | `src/swatches.rs` | Swatch palettes: the config's `editor.colors`, the Omarchy theme, "My colors" and built-in palettes; persisted in `$XDG_DATA_HOME/blitzer/editor-swatches.json` |
 | `src/panel.rs` | Tool settings sidebar: edits the selected layer, or the active tool's template when nothing is selected |
 | `src/canvas.rs` | `gtk::DrawingArea` draw function (cairo), zoom/fit, `GestureDrag`/`GestureClick`/scroll controllers, tool state machine, typing on the canvas (input method, caret blink) |
+| `src/ocr_tool.rs` | Copy text: runs tesseract on the dragged area off the main thread (`gio::spawn_blocking`), copies the text with `wl-copy`, keeps the word boxes for highlighting; the sidebar's language switches, which install missing language data with `pkexec` and the package manager and write `[ocr] lang` to the config |
 | `src/window.rs` | Header bar (tools, panel toggle, undo/redo, menu), split view with the sidebar, actions, key controller, discard dialog, theme CSS |
 | `resources/icons/` + `build.rs` | Symbolic tool icons compiled into a gresource bundle (needs `glib-compile-resources` at build time), so they do not depend on the icon theme |
 
@@ -52,12 +53,20 @@ thought, shout, text box with arrow, arrow with text; the shape in the
 sidebar with nothing selected is the default. The body grows to fit the
 text; the corners resize it and a fifth handle moves the tail.
 
+Copy text (`G`): drag over text, or click for the whole image (inside the
+crop). The source pixels under the area, not the annotations, are read:
+greyed, inverted when light text sits on a dark background, and enlarged 2×,
+because tesseract is tuned for scans and misreads small screen text
+otherwise. Requested languages that are not installed are left out rather
+than handed to tesseract, which would carry on and misread every character
+it lacks data for.
+
 Swatches: the `⋯` button at the end of each swatch row picks the palette
 (Default = `editor.colors`, My colors, Omarchy theme, Catppuccin Mocha,
 Dracula, Nord, Gruvbox, Solarized, Tokyo Night, Rosé Pine, Material, Pastel,
 Grayscale); `+` adds the row's current colour to My colors.
 
-Keys: `V A L R E P H T U S B X F O M C` select tools; `F9` toggles the settings panel; `Ctrl+S` save,
+Keys: `V A L R E P H T U S B X F O M G C` select tools; `F9` toggles the settings panel; `Ctrl+S` save,
 `Ctrl+E` export, `Ctrl+C` copy flattened PNG, `Ctrl+Z`/`Ctrl+Shift+Z`/`Ctrl+Y`
 undo/redo, `Ctrl+0` reset zoom, `Ctrl+scroll` / `Ctrl+±` zoom, `Delete`
 delete layer, `Enter` export + copy + close, `Escape` close (asks when dirty).

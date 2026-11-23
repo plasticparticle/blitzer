@@ -36,6 +36,12 @@ pub struct View {
     preview: Option<Layer>,
     /// Crop rectangle being dragged.
     crop_preview: Option<RectF>,
+    /// Copy text: the area being dragged, or being read.
+    pub ocr_preview: Option<RectF>,
+    /// Copy text: the words found last time, in source coordinates.
+    pub ocr_words: Vec<RectF>,
+    /// Copy text: tesseract is running.
+    pub ocr_busy: bool,
     /// Cairo copy of the preview pixmap, keyed by `EditorState::generation`.
     surface: Option<(u64, cairo::ImageSurface)>,
     /// Typing was under way when the current press began.
@@ -284,6 +290,10 @@ fn on_drag_update(ui: &Ui, wx: f64, wy: f64) {
                 }
                 drag.last = [x, y];
             }
+            Tool::Ocr => {
+                let (sw, sh) = (st.doc.source.width, st.doc.source.height);
+                view.ocr_preview = Some(clamp_rect(RectF::from_corners(start[0], start[1], x, y), sw, sh));
+            }
             Tool::Crop => {
                 let (sw, sh) = (st.doc.source.width, st.doc.source.height);
                 view.crop_preview = Some(clamp_rect(RectF::from_corners(start[0], start[1], x, y), sw, sh));
@@ -306,6 +316,8 @@ fn on_drag_update(ui: &Ui, wx: f64, wy: f64) {
 fn on_drag_end(ui: &Rc<Ui>, wx: f64, wy: f64) {
     let (x, y) = to_source(ui, wx, wy);
     let mut typing = false;
+    // Copy text: `Some(area)`, `Some(None)` for the whole image.
+    let mut read_text: Option<Option<RectF>> = None;
     {
         let mut st = ui.state.borrow_mut();
         let mut view = ui.view.borrow_mut();
@@ -315,6 +327,12 @@ fn on_drag_end(ui: &Rc<Ui>, wx: f64, wy: f64) {
         let start = drag.start;
         match drag.tool {
             Tool::Select => {}
+            Tool::Ocr => {
+                let r = RectF::from_corners(start[0], start[1], x, y);
+                // A click reads everything; the preview then marks the whole image.
+                read_text = Some(if r.w < 3.0 && r.h < 3.0 { None } else { Some(clamp_rect(r, st.doc.source.width, st.doc.source.height)) });
+                view.ocr_preview = read_text.flatten();
+            }
             Tool::Crop => {
                 let r = RectF::from_corners(start[0], start[1], x, y);
                 if r.w < 3.0 && r.h < 3.0 {
@@ -366,6 +384,9 @@ fn on_drag_end(ui: &Rc<Ui>, wx: f64, wy: f64) {
     }
     if typing {
         start_typing(ui);
+    }
+    if let Some(area) = read_text {
+        crate::ocr_tool::run(ui, area);
     }
     ui.refresh();
 }
@@ -561,6 +582,27 @@ fn draw(ui: &Ui, cr: &cairo::Context, w: i32, h: i32) {
         cr.rectangle(tx(crop.x) + 0.5, ty(crop.y) + 0.5, crop.w as f64 * zoom, crop.h as f64 * zoom);
         let _ = cr.stroke();
         cr.set_dash(&[], 0.0);
+    }
+
+    // Copy text: the words found, and the area being dragged or read.
+    if st.tool == Tool::Ocr {
+        set_color(cr, accent, 0.28);
+        for r in &view.ocr_words {
+            cr.rectangle(tx(r.x) - 1.0, ty(r.y) - 1.0, r.w as f64 * zoom + 2.0, r.h as f64 * zoom + 2.0);
+        }
+        let _ = cr.fill();
+        let area = view.ocr_preview.or_else(|| view.ocr_busy.then(|| st.doc.canvas.crop.unwrap_or(RectF { x: 0.0, y: 0.0, w: st.doc.source.width as f32, h: st.doc.source.height as f32 })));
+        if let Some(r) = area {
+            set_color(cr, accent, if view.ocr_busy { 0.18 } else { 0.10 });
+            cr.rectangle(tx(r.x), ty(r.y), r.w as f64 * zoom, r.h as f64 * zoom);
+            let _ = cr.fill();
+            set_color(cr, accent, 1.0);
+            cr.set_line_width(1.5);
+            cr.set_dash(&[5.0, 3.0], 0.0);
+            cr.rectangle(tx(r.x) + 0.5, ty(r.y) + 0.5, r.w as f64 * zoom, r.h as f64 * zoom);
+            let _ = cr.stroke();
+            cr.set_dash(&[], 0.0);
+        }
     }
 
     // Selection: dashed accent rectangle, with a handle on every grip

@@ -30,11 +30,12 @@ pub enum Tool {
     FillRemove,
     Spotlight,
     Magnify,
+    Ocr,
     Crop,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 16] = [
+    pub const ALL: [Tool; 17] = [
         Tool::Select,
         Tool::Arrow,
         Tool::Line,
@@ -50,6 +51,7 @@ impl Tool {
         Tool::FillRemove,
         Tool::Spotlight,
         Tool::Magnify,
+        Tool::Ocr,
         Tool::Crop,
     ];
 
@@ -70,6 +72,7 @@ impl Tool {
             Tool::FillRemove => "Fill / remove",
             Tool::Spotlight => "Spotlight",
             Tool::Magnify => "Magnifier",
+            Tool::Ocr => "Copy text",
             Tool::Crop => "Crop",
         }
     }
@@ -92,6 +95,7 @@ impl Tool {
             Tool::FillRemove => 'f',
             Tool::Spotlight => 'o',
             Tool::Magnify => 'm',
+            Tool::Ocr => 'g',
             Tool::Crop => 'c',
         }
     }
@@ -120,6 +124,7 @@ impl Tool {
             Tool::FillRemove => "blitzer-fill-remove-symbolic",
             Tool::Spotlight => "blitzer-spotlight-symbolic",
             Tool::Magnify => "blitzer-magnify-symbolic",
+            Tool::Ocr => "blitzer-ocr-symbolic",
             Tool::Crop => "blitzer-crop-symbolic",
         }
     }
@@ -957,6 +962,35 @@ impl EditorState {
     }
 
     /// Copies the flattened PNG to the clipboard without leaving a file behind.
+    /// The source pixels under `area` (or the whole image, inside the crop
+    /// if there is one), prepared for tesseract and written to a private
+    /// temporary PNG. Annotations are left out: the text is the screenshot's.
+    pub fn ocr_input(&self, area: Option<RectF>) -> Result<OcrInput> {
+        let (sw, sh) = (self.source.width() as f32, self.source.height() as f32);
+        let r = area.or(self.doc.canvas.crop).unwrap_or(RectF { x: 0.0, y: 0.0, w: sw, h: sh });
+        let x0 = r.x.clamp(0.0, sw).floor();
+        let y0 = r.y.clamp(0.0, sh).floor();
+        let x1 = (r.x + r.w).clamp(0.0, sw).ceil();
+        let y1 = (r.y + r.h).clamp(0.0, sh).ceil();
+        if x1 - x0 < 2.0 || y1 - y0 < 2.0 {
+            return Err(anyhow!("the area is too small to hold text"));
+        }
+        // Screen text is small for tesseract, which is tuned for 300 dpi
+        // scans: twice the size reads markedly better, unless that is huge.
+        let scale = if (x1 - x0) * (y1 - y0) <= 4_000_000.0 { 2.0 } else { 1.0 };
+        let (w, h) = (((x1 - x0) * scale) as u32, ((y1 - y0) * scale) as u32);
+        let mut pm = Pixmap::new(w, h).ok_or_else(|| anyhow!("cannot allocate {w}×{h}"))?;
+        pm.fill(tiny_skia::Color::WHITE);
+        let paint = tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bicubic, ..Default::default() };
+        pm.draw_pixmap(0, 0, self.source.as_ref(), &paint, tiny_skia::Transform::from_scale(scale, scale).pre_translate(-x0, -y0), None);
+        prepare_for_ocr(&mut pm);
+        let dir = blitzer_core::paths::runtime_dir();
+        blitzer_core::paths::ensure_dir(&dir).map_err(|e| anyhow!("{e}"))?;
+        let path = dir.join(format!("editor-ocr-{}.png", std::process::id()));
+        pm.save_png(&path).map_err(|e| anyhow!("cannot write {}: {e}", path.display()))?;
+        Ok(OcrInput { path, origin: [x0, y0], scale })
+    }
+
     pub fn copy_to_clipboard(&self) -> Result<()> {
         let pm = self.render_full()?;
         let dir = blitzer_core::paths::runtime_dir();
@@ -966,6 +1000,47 @@ impl EditorState {
         let res = blitzer_core::clipboard::copy_file(&tmp, "image/png").map_err(|e| anyhow!("clipboard: {e}"));
         let _ = std::fs::remove_file(&tmp);
         res
+    }
+}
+
+/// A region of the source prepared for text recognition.
+#[derive(Debug, Clone)]
+pub struct OcrInput {
+    pub path: PathBuf,
+    /// Source position of the image's top-left pixel.
+    pub origin: [f32; 2],
+    /// Image pixels per source pixel.
+    pub scale: f32,
+}
+
+impl OcrInput {
+    /// A word box from tesseract, in source coordinates.
+    pub fn to_source(&self, r: blitzer_core::geometry::Rect) -> RectF {
+        RectF { x: self.origin[0] + r.x as f32 / self.scale, y: self.origin[1] + r.y as f32 / self.scale, w: r.w as f32 / self.scale, h: r.h as f32 / self.scale }
+    }
+}
+
+/// Grey, and dark text on light: tesseract reads light text on a dark
+/// background (a dark theme, a terminal) much worse than the other way round.
+fn prepare_for_ocr(pm: &mut Pixmap) {
+    let data = pm.data_mut();
+    let mut sum = 0u64;
+    for px in data.as_chunks_mut::<4>().0 {
+        let l = ((px[0] as u32 * 299 + px[1] as u32 * 587 + px[2] as u32 * 114) / 1000) as u8;
+        px[0] = l;
+        px[1] = l;
+        px[2] = l;
+        px[3] = 255;
+        sum += l as u64;
+    }
+    let n = (data.len() / 4).max(1) as u64;
+    if sum / n < 128 {
+        for px in data.as_chunks_mut::<4>().0 {
+            let l = 255 - px[0];
+            px[0] = l;
+            px[1] = l;
+            px[2] = l;
+        }
     }
 }
 
@@ -1008,6 +1083,27 @@ mod tests {
         let mut st = EditorState::new(opened, Config::default(), Palette::default(), false).unwrap();
         st.templates = Templates::defaults(Color::rgb(255, 0, 0), 4.0, "sans-serif", 12.0);
         (dir, st)
+    }
+
+    #[test]
+    fn copy_text_reads_the_area_enlarged_and_maps_words_back() {
+        let (_dir, mut st) = state();
+        // Light text on a dark background arrives dark on light.
+        st.source.fill(tiny_skia::Color::BLACK);
+        let input = st.ocr_input(Some(RectF { x: 10.0, y: 20.0, w: 50.0, h: 30.0 })).unwrap();
+        let png = Pixmap::load_png(&input.path).unwrap();
+        std::fs::remove_file(&input.path).unwrap();
+        assert_eq!((png.width(), png.height()), (100, 60));
+        assert_eq!(&png.data()[..4], &[255, 255, 255, 255]);
+        assert_eq!(input.origin, [10.0, 20.0]);
+        let r = input.to_source(blitzer_core::geometry::Rect::new(20, 40, 10, 10));
+        assert_eq!((r.x, r.y, r.w, r.h), (20.0, 40.0, 5.0, 5.0));
+        // No area: the whole image, or the crop.
+        st.set_crop(Some(RectF { x: 50.0, y: 0.0, w: 100.0, h: 100.0 }));
+        let input = st.ocr_input(None).unwrap();
+        std::fs::remove_file(&input.path).unwrap();
+        assert_eq!(input.origin, [50.0, 0.0]);
+        assert!(st.ocr_input(Some(RectF { x: 5.0, y: 5.0, w: 1.0, h: 1.0 })).is_err());
     }
 
     #[test]
