@@ -1,7 +1,7 @@
 # Omarchy reference files
 
 Verbatim copies from https://github.com/basecamp/omarchy (`master`, fetched
-2026-09-13, MIT License © Basecamp). They are the contract blitzer's compat
+2026-09-13, MIT License © David Heinemeier Hansson, see [LICENSE](LICENSE)). They are the contract blitzer's compat
 layer is tested against (`blitzer-core/src/compat.rs`, `theme.rs`):
 
 | File | Used for |

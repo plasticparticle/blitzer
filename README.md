@@ -1,6 +1,9 @@
 # blitzer
 
-**Screenshot, annotation and screen recording for Omarchy/Hyprland (Wayland).**
+[![CI](https://github.com/plasticparticle/blitzer/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/plasticparticle/blitzer/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+**Linux screenshot, annotation and screen recording tool for Omarchy/Hyprland (Wayland).**
 
 blitzer captures a region, a window or a whole screen, lets you mark it up
 with arrows, text bubbles, blur and magnifiers, and records the screen as
@@ -21,7 +24,7 @@ On Omarchy or Arch:
 ```sh
 git clone https://github.com/plasticparticle/blitzer
 cd blitzer/packaging && makepkg -si
-blitzer-install            # key bindings, config, editor hook, menu entry
+blitzer-install            # key bindings, config, editor hook
 blitzer doctor             # checks what is installed and what is missing
 ```
 
@@ -31,7 +34,8 @@ Omarchy's own screenshot flow opens blitzer's editor. Undo all of it with
 Omarchy's capture commands in `~/.local/bin`, for scripts that call them by
 name.
 
-Release packages are available for other distributions too:
+There is no published release yet. `packaging/release.sh` builds packages for
+other distributions too ([how](#building-a-release)):
 
 | Package manager | File | Runs on |
 |---|---|---|
@@ -89,7 +93,8 @@ window snapping and the desktop integrations need Hyprland.
 
 ### From the keyboard
 
-`blitzer-install` binds `PRINT` and friends; `blitzer doctor` lists them.
+`blitzer-install` binds `PRINT` and friends; its block at the end of your
+Hyprland bindings file lists them.
 Press the same recording binding again to stop a recording.
 
 ### The editor
@@ -246,8 +251,8 @@ stubbed-tool CLI runs, a live D-Bus session, editor startup. The editor is
 in daily use on Omarchy 4 with a real mouse; its interactions are also
 covered by unit tests of the editor state, though no automated test drives
 the pointer. The other Wayland surfaces (overlay, pin, webcam) compile but
-have not been verified against a compositor. ARCHITECTURE.md §8 says exactly what is proven and §10 lists the
-gaps.
+have not been verified against a compositor. ARCHITECTURE.md §8 says exactly
+what is proven and §10 lists the gaps.
 
 ### Deliberately not here
 
@@ -278,8 +283,17 @@ packaging/release.sh --sign --publish   # sign checksums, tag, draft GitHub rele
 nothing is public until you publish it on GitHub. The AUR files land in
 `dist/<version>/aur/`.
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and the
+[code of conduct](CODE_OF_CONDUCT.md). Report vulnerabilities privately, as
+[SECURITY.md](SECURITY.md) describes. Changes are listed in
+[CHANGELOG.md](CHANGELOG.md).
+
 ## License
 
-MIT. Reference material from [Omarchy](https://github.com/basecamp/omarchy)
-(MIT, © Basecamp) is vendored under `compat/omarchy-reference/` for
+MIT, for the code. The name and logo are covered by
+[TRADEMARKS.md](TRADEMARKS.md). blitzer is an independent project, not
+affiliated with Omarchy or Hyprland. Reference material from [Omarchy](https://github.com/basecamp/omarchy)
+(MIT, © David Heinemeier Hansson) is vendored under `compat/omarchy-reference/` for
 compatibility testing, with attribution.
