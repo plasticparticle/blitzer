@@ -78,7 +78,13 @@ struct Shared {
 
 impl Shared {
     fn cfg(&self) -> Config {
-        self.cfg.lock().map(|c| c.clone()).unwrap_or_default()
+        // Read each time: the editor's settings change it while we run. A
+        // file that does not parse leaves the last good one in force.
+        let Ok(mut cfg) = self.cfg.lock() else { return Config::default() };
+        if let Ok(now) = Config::load_default() {
+            *cfg = now;
+        }
+        cfg.clone()
     }
 }
 
@@ -131,8 +137,8 @@ impl CaptureIface {
         }
         let plan = capture::plan(&cfg, req).map_err(dbus_err)?;
         let cfg2 = cfg.clone();
-        let (result, persistent) = blocking::unblock(move || capture::execute(&cfg2, &plan).map(|r| (r, plan.persistent))).await.map_err(dbus_err)?;
-        let history_id = if persistent {
+        let result = blocking::unblock(move || capture::execute(&cfg2, &plan)).await.map_err(dbus_err)?;
+        let history_id = if result.saved {
             add_history(
                 &cfg,
                 NewEntry {

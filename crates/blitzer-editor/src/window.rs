@@ -400,7 +400,9 @@ impl Ui {
         if !copied {
             self.copy();
         }
-        if self.state.borrow().config.editor.autosave_blitz {
+        // An unsaved capture is kept as the exported image alone.
+        let draft = self.state.borrow().draft.is_some();
+        if !draft && self.state.borrow().config.editor.autosave_blitz {
             let _ = self.state.borrow_mut().save();
         }
         self.force_close.set(true);
@@ -490,6 +492,7 @@ fn build_menu() -> gio::Menu {
     edit.append(Some("Delete layer\tDelete"), Some("win.delete"));
     edit.append(Some("Clear all"), Some("win.clear"));
     let misc = gio::Menu::new();
+    misc.append(Some("Settings\tCtrl+,"), Some("win.settings"));
     misc.append(Some("About"), Some("win.about"));
     let menu = gio::Menu::new();
     menu.append_section(None, &file);
@@ -501,7 +504,7 @@ fn build_menu() -> gio::Menu {
 type ActionFn = fn(&Rc<Ui>);
 
 fn connect_actions(ui: &Rc<Ui>) {
-    let actions: [(&str, ActionFn); 9] = [
+    let actions: [(&str, ActionFn); 10] = [
         ("save", |ui| {
             ui.save();
         }),
@@ -512,6 +515,7 @@ fn connect_actions(ui: &Rc<Ui>) {
         ("shadow", |ui| ui.toggle_shadow()),
         ("delete", |ui| ui.delete_selected()),
         ("clear", |ui| ui.clear_all()),
+        ("settings", crate::settings::show),
         ("about", |ui| ui.about()),
         ("undo", |ui| ui.undo()),
         ("redo", |ui| ui.redo()),
@@ -565,6 +569,10 @@ fn connect_keys(ui: &Rc<Ui>) {
                 }
                 gdk::Key::y => {
                     ui.redo();
+                    true
+                }
+                gdk::Key::comma => {
+                    crate::settings::show(&ui);
                     true
                 }
                 gdk::Key::_0 => {

@@ -25,6 +25,7 @@ blitzer-editor <FILE.png | FILE.blitz> [--export OUT.png] [--compat]
 | `src/swatches.rs` | Swatch palettes: the config's `editor.colors`, the Omarchy theme, "My colors" and built-in palettes; persisted in `$XDG_DATA_HOME/blitzer/editor-swatches.json` |
 | `src/panel.rs` | Tool settings sidebar: edits the selected layer, or the active tool's template when nothing is selected |
 | `src/canvas.rs` | `gtk::DrawingArea` draw function (cairo), zoom/fit, `GestureDrag`/`GestureClick`/scroll controllers, tool state machine, typing on the canvas (input method, caret blink) |
+| `src/settings.rs` | Settings window (`Ctrl+,`): save, copy and edit switches and the screenshot folder, written to `config.toml` |
 | `src/ocr_tool.rs` | Copy text: runs tesseract on the dragged area off the main thread (`gio::spawn_blocking`), copies the text with `wl-copy`, keeps the word boxes for highlighting; the sidebar's language switches, which install missing language data with `pkexec` and the package manager and write `[ocr] lang` to the config |
 | `src/window.rs` | Header bar (tools, panel toggle, undo/redo, menu), split view with the sidebar, actions, key controller, discard dialog, theme CSS |
 | `resources/icons/` + `build.rs` | Symbolic tool icons compiled into a gresource bundle (needs `glib-compile-resources` at build time), so they do not depend on the icon theme |

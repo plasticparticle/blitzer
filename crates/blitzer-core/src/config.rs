@@ -66,6 +66,35 @@ pub enum PostAction {
     Notify,
 }
 
+impl PostAction {
+    /// As written in the config file.
+    pub fn name(self) -> &'static str {
+        match self {
+            PostAction::Copy => "copy",
+            PostAction::Save => "save",
+            PostAction::Edit => "edit",
+            PostAction::Pin => "pin",
+            PostAction::Share => "share",
+            PostAction::Notify => "notify",
+        }
+    }
+
+    /// `actions` with `action` switched on or off and the others left as they
+    /// are. A shot that is neither saved, copied nor opened would be lost
+    /// unseen, so the editor opens then.
+    pub fn switched(actions: &[PostAction], action: PostAction, on: bool) -> Vec<PostAction> {
+        let mut out: Vec<PostAction> = actions.iter().copied().filter(|a| *a != action).collect();
+        if on {
+            let at = if matches!(action, PostAction::Save | PostAction::Copy) { 0 } else { out.len() };
+            out.insert(at, action);
+        }
+        if !out.iter().any(|a| matches!(a, PostAction::Save | PostAction::Copy | PostAction::Edit)) {
+            out.push(PostAction::Edit);
+        }
+        out
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Capture {
@@ -280,20 +309,33 @@ pub struct Profile {
 }
 
 impl Config {
-    /// Sets `[ocr] lang` in the config file at `path`, keeping everything
-    /// else in it (comments, order, other values) as it is. Creates the file
-    /// if there is none. Used by the editor's language switches.
-    pub fn set_ocr_lang(path: &Path, lang: &str) -> Result<()> {
+    /// Sets (or with `None` removes) `[section] key` in the config file at
+    /// `path`, keeping everything else in it (comments, order, other values)
+    /// as it is. Creates the file if there is none.
+    fn set_key(path: &Path, section: &str, key: &str, value: Option<toml_edit::Value>) -> Result<()> {
         let text = match std::fs::read_to_string(path) {
             Ok(t) => t,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(e) => return Err(Error::io(path, e)),
         };
         let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e| Error::Config(format!("{}: {e}", path.display())))?;
-        if !doc.contains_table("ocr") {
-            doc["ocr"] = toml_edit::table();
+        if !doc.get(section).is_some_and(|i| i.is_table_like()) {
+            doc[section] = toml_edit::table();
         }
-        doc["ocr"]["lang"] = toml_edit::value(lang);
+        if let Some(table) = doc[section].as_table_like_mut() {
+            match value {
+                Some(mut v) => {
+                    // The comment behind a value belongs to the value.
+                    if let Some(old) = table.get(key).and_then(|i| i.as_value()) {
+                        *v.decor_mut() = old.decor().clone();
+                    }
+                    table.insert(key, toml_edit::Item::Value(v));
+                }
+                None => {
+                    table.remove(key);
+                }
+            }
+        }
         let out = doc.to_string();
         // Never write a file blitzer itself could not load again.
         Self::parse(&out).map_err(|e| Error::Config(format!("{}: {e}", path.display())))?;
@@ -301,6 +343,24 @@ impl Config {
             std::fs::create_dir_all(dir).map_err(|e| Error::io(dir, e))?;
         }
         std::fs::write(path, out).map_err(|e| Error::io(path, e))
+    }
+
+    /// `[ocr] lang`, from the editor's language switches.
+    pub fn set_ocr_lang(path: &Path, lang: &str) -> Result<()> {
+        Self::set_key(path, "ocr", "lang", Some(lang.into()))
+    }
+
+    /// `[capture] actions`, from the editor's settings.
+    pub fn set_capture_actions(path: &Path, actions: &[PostAction]) -> Result<()> {
+        let list: toml_edit::Array = actions.iter().map(|a| a.name()).collect();
+        Self::set_key(path, "capture", "actions", Some(list.into()))
+    }
+
+    /// `[paths] screenshots`, from the editor's settings. `None` goes back to
+    /// the default folder. A folder under home is stored with `~`.
+    pub fn set_screenshot_dir(path: &Path, dir: Option<&Path>) -> Result<()> {
+        let value = dir.map(|d| crate::paths::collapse_tilde(d).into());
+        Self::set_key(path, "paths", "screenshots", value)
     }
 
     pub fn load_default() -> Result<Config> {
@@ -375,5 +435,37 @@ mod tests {
         let fresh = dir.path().join("sub/new.toml");
         Config::set_ocr_lang(&fresh, "fra").unwrap();
         assert_eq!(Config::load(&fresh).unwrap().ocr.lang, "fra");
+    }
+
+    #[test]
+    fn settings_change_one_key_and_keep_the_comments() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[paths]\n# screenshots = \"~/Pictures\"  # default\n\n[capture]\nactions = [\"save\", \"notify\"]   # what happens\ndelay_ms = 5\n").unwrap();
+        Config::set_capture_actions(&path, &[PostAction::Copy, PostAction::Edit]).unwrap();
+        Config::set_screenshot_dir(&path, Some(Path::new("/srv/shots"))).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("# what happens") && text.contains("# default"), "{text}");
+        let c = Config::load(&path).unwrap();
+        assert_eq!(c.capture.actions, vec![PostAction::Copy, PostAction::Edit]);
+        assert_eq!(c.capture.delay_ms, 5);
+        assert_eq!(c.paths.screenshots.as_deref(), Some(Path::new("/srv/shots")));
+        Config::set_screenshot_dir(&path, None).unwrap();
+        assert_eq!(Config::load(&path).unwrap().paths.screenshots, None);
+        // An inline table is edited in place, not replaced.
+        std::fs::write(&path, "paths = { recordings = \"/v\" }\n").unwrap();
+        Config::set_screenshot_dir(&path, Some(Path::new("/s"))).unwrap();
+        let c = Config::load(&path).unwrap();
+        assert_eq!((c.paths.recordings.as_deref(), c.paths.screenshots.as_deref()), (Some(Path::new("/v")), Some(Path::new("/s"))));
+    }
+
+    #[test]
+    fn with_saving_and_copying_off_the_editor_opens() {
+        use PostAction::*;
+        assert_eq!(PostAction::switched(&[Save, Copy, Notify], Save, false), vec![Copy, Notify]);
+        assert_eq!(PostAction::switched(&[Copy, Notify], Copy, false), vec![Notify, Edit]);
+        assert_eq!(PostAction::switched(&[Notify, Edit], Edit, false), vec![Notify, Edit]);
+        assert_eq!(PostAction::switched(&[Notify, Edit], Copy, true), vec![Copy, Notify, Edit]);
+        assert_eq!(PostAction::switched(&[Save, Pin], Save, true), vec![Save, Pin]);
     }
 }

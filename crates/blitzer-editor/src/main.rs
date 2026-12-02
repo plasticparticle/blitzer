@@ -1,12 +1,13 @@
 //! blitzer-editor: GTK4/libadwaita annotation editor over `blitzer-annotate`.
 //!
 //! ```text
-//! blitzer-editor <FILE.png | FILE.blitz> [--export OUT.png] [--compat]
+//! blitzer-editor <FILE.png | FILE.blitz> [--export OUT.png] [--compat] [--draft-target SHOT.png]
 //! ```
 
 mod canvas;
 mod ocr_tool;
 mod panel;
+mod settings;
 mod sizing;
 mod state;
 mod swatches;
@@ -36,6 +37,10 @@ struct Args {
     /// `<stem>.source.png`), copies and closes.
     #[arg(long)]
     compat: bool,
+    /// FILE is a temporary capture nobody has saved: delete it on close, and
+    /// save to this path when asked to.
+    #[arg(long, value_name = "SHOT.png")]
+    draft_target: Option<PathBuf>,
 }
 
 fn main() -> Result<()> {
@@ -51,7 +56,8 @@ fn main() -> Result<()> {
     let config = blitzer_core::config::Config::load_default().unwrap_or_default();
     let palette = blitzer_core::theme::Palette::load();
     let source_changed = opened.source_matches == Some(false);
-    let state = state::EditorState::new(opened, config, palette, args.compat)?;
+    let mut state = state::EditorState::new(opened, config, palette, args.compat)?;
+    state.draft = args.draft_target.map(state::Draft::new);
 
     gtk::gio::resources_register_include!("blitzer-editor.gresource").context("cannot register bundled icons")?;
     let app = adw::Application::builder().application_id(APP_ID).flags(gtk::gio::ApplicationFlags::NON_UNIQUE).build();
@@ -66,7 +72,9 @@ fn main() -> Result<()> {
     });
     app.connect_shutdown(move |_| {
         if let Some(ui) = ui.borrow().as_ref() {
-            ui.state.borrow_mut().save_templates();
+            let mut st = ui.state.borrow_mut();
+            st.save_templates();
+            st.drop_draft();
         }
     });
     // Arguments were parsed by clap; keep GTK from re-parsing them.

@@ -13,6 +13,8 @@ Nothing has been released yet; this will become 0.1.0.
 - A non-destructive annotation editor: shapes, text typed on the canvas, six
   kinds of text bubble, steps, blur, pixelate, fill/remove, spotlight,
   magnifier, crop, and a Copy text (OCR) tool.
+- Settings for the screenshot folder and for what happens to a screenshot:
+  save, copy, open in the editor. Unsaved screenshots are discarded on close.
 - Screen recording to video or GIF.
 - Capture history with full-text search, pinning, OCR, redaction assist and
   full-page browser capture.

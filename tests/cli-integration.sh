@@ -117,6 +117,33 @@ p=$(python3 -c "import json,sys;print(json.loads(sys.argv[1]).get('path','/nonex
 out=$("$BLITZER" capture region -g "1,2 30x40" --json)
 check "explicit geometry skips slurp" "$out" '"geometry":{"h":40,"w":30,"x":1,"y":2}'
 
+echo "== unsaved captures"
+cat > "$ROOT/bin/fake-editor" <<'EOF'
+#!/usr/bin/env bash
+echo "$*" > "$XDG_RUNTIME_DIR/editor.args"
+EOF
+chmod +x "$ROOT/bin/fake-editor"
+cp "$HOME/.config/blitzer/config.toml" "$ROOT/config.saved"
+printf '[capture]\noverlay = "slurp"\nactions = ["notify", "edit"]\n[paths]\nscreenshots = "%s/shots"\n' "$ROOT" > "$HOME/.config/blitzer/config.toml"
+out=$(BLITZER_EDITOR_BIN="$ROOT/bin/fake-editor" "$BLITZER" capture --compat smart --json)
+for _ in $(seq 20); do [[ -s $XDG_RUNTIME_DIR/editor.args ]] && break; sleep 0.1; done
+check "PRINT follows capture.actions"   "$out" '"copied":false'
+check "nothing is saved"                "$out" '"saved":false'
+check "nothing enters the history"      "$out" '"history_id":null'
+check "the editor gets a draft"         "$(cat "$XDG_RUNTIME_DIR/editor.args")" "--draft-target $ROOT/shots/screenshot-"
+p=$(python3 -c "import json,sys;print(json.loads(sys.argv[1]).get('path','/nonexistent'))" "$out")
+[[ -f $p && $p == "$XDG_RUNTIME_DIR"/* ]] && ok "the draft is left for the editor" || bad "the draft is left for the editor" "$p"
+[[ ! -d $ROOT/shots ]] && ok "the screenshot folder is untouched" || bad "the screenshot folder is untouched"
+out=$(BLITZER_EDITOR_BIN="$ROOT/bin/no-such-editor" "$BLITZER" capture --compat smart --json)
+check "no editor: the shot is kept"     "$out" '"saved":true'
+ls "$ROOT"/shots/screenshot-*.png >/dev/null 2>&1 && ok "in the configured folder" || bad "in the configured folder" "$out"
+rm -f "$XDG_RUNTIME_DIR/editor.args"
+out=$(BLITZER_EDITOR_BIN="$ROOT/bin/fake-editor" "$BLITZER" capture region --no-save --json)
+check "--no-save copies"                "$out" '"copied":true'
+check "--no-save opens no editor"       "$out" '"edited":false'
+check "--no-save saves nothing"         "$out" '"saved":false'
+cp "$ROOT/config.saved" "$HOME/.config/blitzer/config.toml"
+
 echo "== compat"
 out=$("$BLITZER" capture --compat windows copy --dry-run --json)
 check "compat windows→pick"        "$out" '"mode":"pick"'

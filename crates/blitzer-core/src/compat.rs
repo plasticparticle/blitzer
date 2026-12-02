@@ -14,8 +14,9 @@ use crate::config::{AudioMode, Config, PostAction};
 use crate::error::Result;
 use crate::record::{RecordMode, RecordRequest};
 
-/// Omarchy's `slurp` processing: save, copy, notify (the notification offers
-/// "edit"). `copy` → clipboard only; `save` → file only.
+/// Omarchy's `slurp` processing (save, copy, notify) is what the default
+/// `capture.actions` say; a config that says otherwise is followed, since this
+/// is what the PRINT key runs. `copy` → clipboard only; `save` → file only.
 pub fn screenshot(cfg: &Config, args: &[String]) -> Result<CaptureRequest> {
     let mut positional = vec![];
     let mut editor: Option<String> = None;
@@ -31,15 +32,7 @@ pub fn screenshot(cfg: &Config, args: &[String]) -> Result<CaptureRequest> {
     req.actions = match positional.get(1).copied().unwrap_or("slurp") {
         "copy" => vec![PostAction::Copy],
         "save" => vec![PostAction::Save],
-        _ => {
-            let mut actions = vec![PostAction::Save, PostAction::Copy, PostAction::Notify];
-            // Omarchy only offers the editor from the notification; a
-            // config that lists `edit` opens it straight away.
-            if cfg.capture.actions.contains(&PostAction::Edit) {
-                actions.push(PostAction::Edit);
-            }
-            actions
-        }
+        _ => cfg.capture.actions.clone(),
     };
     if let Some(e) = editor.or_else(|| std::env::var("OMARCHY_SCREENSHOT_EDITOR").ok()) {
         req.editor = match e.as_str() {
@@ -130,6 +123,9 @@ mod tests {
         cfg.capture.actions.push(PostAction::Edit);
         let r = screenshot(&cfg, &["region".into()]).unwrap();
         assert_eq!(r.actions, vec![PostAction::Save, PostAction::Copy, PostAction::Notify, PostAction::Edit]);
+        // Saving and copying can be switched off.
+        cfg.capture.actions = vec![PostAction::Edit];
+        assert_eq!(screenshot(&cfg, &["smart".into()]).unwrap().actions, vec![PostAction::Edit]);
         // copy/save stay exactly what Omarchy does.
         assert_eq!(screenshot(&cfg, &["region".into(), "copy".into()]).unwrap().actions, vec![PostAction::Copy]);
     }
