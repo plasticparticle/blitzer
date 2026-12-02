@@ -50,7 +50,7 @@ pub struct Args {
     /// Run the configured share command.
     #[arg(long)]
     pub share: bool,
-    /// Do not save a file (copy-only). Implies --copy.
+    /// Copy only: no file, and no editor unless --edit is given. Implies --copy.
     #[arg(long)]
     pub no_save: bool,
     /// Do not send a notification.
@@ -109,7 +109,7 @@ pub fn build_request(ctx: &Ctx, a: &Args) -> Result<CaptureRequest> {
         req.notify = false;
     }
     if a.no_save {
-        req.actions.retain(|x| *x != PostAction::Save);
+        req.actions.retain(|x| !matches!(x, PostAction::Save | PostAction::Edit));
         if !req.actions.contains(&PostAction::Copy) {
             req.actions.insert(0, PostAction::Copy);
         }
@@ -140,7 +140,7 @@ pub fn run(ctx: &Ctx, a: Args) -> Result<()> {
         return Ok(());
     }
     let result = capture::execute(&ctx.cfg, &plan)?;
-    let history_id = if plan.persistent {
+    let history_id = if result.saved {
         crate::verbs::record_history(
             ctx,
             NewEntry {

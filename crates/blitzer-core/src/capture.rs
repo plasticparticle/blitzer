@@ -104,6 +104,10 @@ pub struct CapturePlan {
     pub geometry: Option<Rect>,
     pub path: PathBuf,
     pub persistent: bool,
+    /// Not saved, but opened in the editor: `path` is a temporary file the
+    /// editor deletes when it closes, and this is where saving would put it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft_target: Option<PathBuf>,
     pub hide_cursor: bool,
     pub grim_args: Vec<String>,
     pub tools: Vec<String>,
@@ -116,6 +120,8 @@ pub struct CaptureResult {
     pub geometry: Rect,
     pub width: u32,
     pub height: u32,
+    /// The image was kept as a file at `path`.
+    pub saved: bool,
     pub copied: bool,
     pub edited: bool,
     pub pinned: bool,
@@ -156,10 +162,17 @@ pub fn plan(cfg: &Config, req: CaptureRequest) -> Result<CapturePlan> {
             CaptureMode::Screen => Selector::AllOutputs,
         }
     };
-    let persistent = req.actions.contains(&PostAction::Save) || req.out.is_some() || req.actions.contains(&PostAction::Edit);
+    let edit = req.actions.contains(&PostAction::Edit);
+    // Only blitzer's own editor knows how to keep a capture unsaved; any
+    // other one is given a real file.
+    let persistent = req.actions.contains(&PostAction::Save) || req.out.is_some() || (edit && !is_internal(&req.editor));
+    let target = || paths::screenshot_path(&paths::screenshot_dir(cfg.paths.screenshots.as_deref()));
+    let draft_target = (edit && !persistent).then(target);
     let path = match &req.out {
         Some(p) => p.clone(),
-        None if persistent => paths::screenshot_path(&paths::screenshot_dir(cfg.paths.screenshots.as_deref())),
+        None if persistent => target(),
+        // Several drafts can be open at once, so each has its own name.
+        None if edit => paths::unused(&paths::runtime_dir().join(format!("draft-{}-{}.png", std::process::id(), chrono::Local::now().timestamp_millis()))),
         None => paths::runtime_dir().join(format!("capture-{}.png", std::process::id())),
     };
     let hide_cursor = req.cursor == CursorMode::Exclude;
@@ -202,7 +215,10 @@ pub fn plan(cfg: &Config, req: CaptureRequest) -> Result<CapturePlan> {
     for a in &req.actions {
         steps.push(format!("post: {a:?}"));
     }
-    Ok(CapturePlan { geometry: req.geometry, request: req, selector, path, persistent, hide_cursor, grim_args, tools: tools_needed, steps })
+    if let Some(t) = &draft_target {
+        steps.push(format!("not saved; saving in the editor writes {}", t.display()));
+    }
+    Ok(CapturePlan { geometry: req.geometry, request: req, selector, path, persistent, draft_target, hide_cursor, grim_args, tools: tools_needed, steps })
 }
 
 /// A full-screen frame grabbed before the overlay is shown.
@@ -503,9 +519,32 @@ pub fn execute(cfg: &Config, plan: &CapturePlan) -> Result<CaptureResult> {
         result.title = Some(c.title);
     }
 
+    result.saved = plan.persistent;
     run_post_actions(cfg, plan, &mut result);
-    if !plan.persistent {
-        let _ = std::fs::remove_file(&plan.path);
+    match &plan.draft_target {
+        // The editor has it, and deletes it.
+        Some(_) if result.edited => {}
+        // The editor did not start. Nobody has seen the shot yet: keep it.
+        Some(target) => {
+            let kept = target.parent().map_or(Ok(()), paths::ensure_dir).and_then(|()| {
+                let target = paths::unused(target);
+                std::fs::copy(&plan.path, &target).map_err(|e| Error::io(&target, e))?;
+                Ok(target)
+            });
+            match kept {
+                Ok(target) => {
+                    let _ = std::fs::remove_file(&plan.path);
+                    result.warnings.push(format!("saved to {} because the editor did not open", target.display()));
+                    result.path = target;
+                    result.saved = true;
+                }
+                Err(e) => result.warnings.push(format!("left in {}: {e}", plan.path.display())),
+            }
+        }
+        None if !plan.persistent => {
+            let _ = std::fs::remove_file(&plan.path);
+        }
+        None => {}
     }
     result.duration_ms = t0.elapsed().as_millis() as u64;
     Ok(result)
@@ -526,12 +565,16 @@ fn run_post_actions(cfg: &Config, plan: &CapturePlan, result: &mut CaptureResult
                     // does, unless the shot is not kept or already opening.
                     if plan.persistent && !plan.request.actions.contains(&PostAction::Edit) {
                         crate::notify::notify_action(crate::NOTIFY_CAPTURED, Some(&name), Some(&plan.path), &crate::notify::Action::edit(&plan.request.editor, &plan.path));
-                    } else {
+                    } else if plan.persistent {
                         crate::notify::notify(crate::NOTIFY_CAPTURED, Some(&name), Some(&plan.path));
+                    } else {
+                        // A temporary file's name says nothing, and the file
+                        // may be gone before the card is drawn.
+                        crate::notify::notify(crate::NOTIFY_CAPTURED, result.copied.then_some("Copied to the clipboard, not saved"), None);
                     }
                 }
             }
-            PostAction::Edit => match open_editor(&plan.request.editor, &plan.path) {
+            PostAction::Edit => match open_capture(plan) {
                 Ok(()) => result.edited = true,
                 Err(e) => result.warnings.push(format!("edit: {e}")),
             },
@@ -555,16 +598,32 @@ fn run_post_actions(cfg: &Config, plan: &CapturePlan, result: &mut CaptureResult
     }
 }
 
+fn is_internal(editor: &str) -> bool {
+    matches!(editor, "internal" | "")
+}
+
+/// Opens a fresh capture in its editor, as a draft if it is not saved.
+fn open_capture(plan: &CapturePlan) -> Result<()> {
+    let Some(target) = &plan.draft_target else { return open_editor(&plan.request.editor, &plan.path) };
+    let mut cmd = internal_editor()?;
+    cmd.arg(&plan.path).arg("--draft-target").arg(target);
+    detach(cmd)
+}
+
+fn internal_editor() -> Result<Command> {
+    let bin = std::env::var_os("BLITZER_EDITOR_BIN")
+        .map(PathBuf::from)
+        .or_else(|| tools::which("blitzer-editor"))
+        .ok_or_else(|| Error::ToolMissing { tool: "blitzer-editor".into(), hint: Some("build with the `editor` feature".into()) })?;
+    Ok(Command::new(bin))
+}
+
 /// Opens `file` in the configured editor. `internal` → blitzer-editor,
 /// `satty` → satty with Omarchy's flags, otherwise a shell command with `{file}`.
 pub fn open_editor(editor: &str, file: &Path) -> Result<()> {
-    let mut cmd = match editor {
-        "internal" | "" => {
-            let bin = std::env::var_os("BLITZER_EDITOR_BIN")
-                .map(PathBuf::from)
-                .or_else(|| tools::which("blitzer-editor"))
-                .ok_or_else(|| Error::ToolMissing { tool: "blitzer-editor".into(), hint: Some("build with the `editor` feature".into()) })?;
-            let mut c = Command::new(bin);
+    let cmd = match editor {
+        e if is_internal(e) => {
+            let mut c = internal_editor()?;
             c.arg(file);
             c
         }
@@ -578,8 +637,12 @@ pub fn open_editor(editor: &str, file: &Path) -> Result<()> {
         // pasted into the template can break out of its quoting.
         custom => crate::share::shell_command(custom, file),
     };
+    detach(cmd)
+}
+
+fn detach(mut cmd: Command) -> Result<()> {
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    // Detach: the editor outlives the CLI.
+    // The editor outlives the CLI.
     cmd.spawn().map_err(|e| Error::Other(anyhow::anyhow!("spawn editor: {e}")))?;
     Ok(())
 }
@@ -619,6 +682,26 @@ mod tests {
         let p = plan(&cfg, req).unwrap();
         assert_eq!(p.selector, Selector::Fixed);
         assert!(!p.persistent, "copy-only captures are not persisted");
+        assert!(p.draft_target.is_none());
+    }
+    #[test]
+    fn an_unsaved_capture_opens_as_a_draft() {
+        let cfg = Config::default();
+        let mut req = CaptureRequest::from_config(&cfg, CaptureMode::Region);
+        req.geometry = Some(Rect::new(1, 2, 3, 4));
+        req.actions = vec![PostAction::Copy, PostAction::Edit];
+        req.editor = "internal".into();
+        let p = plan(&cfg, req.clone()).unwrap();
+        assert!(!p.persistent);
+        assert!(p.path.starts_with(paths::runtime_dir()), "{}", p.path.display());
+        assert!(p.draft_target.unwrap().file_name().unwrap().to_string_lossy().starts_with("screenshot-"));
+        // Another editor cannot keep it unsaved.
+        req.editor = "satty".into();
+        let p = plan(&cfg, req.clone()).unwrap();
+        assert!(p.persistent && p.draft_target.is_none());
+        req.editor = "internal".into();
+        req.actions.push(PostAction::Save);
+        assert!(plan(&cfg, req).unwrap().persistent);
     }
     #[test]
     fn crop_scales_by_frame_scale() {

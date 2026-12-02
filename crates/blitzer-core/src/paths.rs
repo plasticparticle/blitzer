@@ -150,6 +150,25 @@ pub fn expand_tilde(p: &Path) -> PathBuf {
     }
 }
 
+/// The inverse of [`expand_tilde`], for paths written to the config file.
+pub fn collapse_tilde(p: &Path) -> String {
+    match p.strip_prefix(home()) {
+        Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Ok(rest) => format!("~/{}", rest.to_string_lossy()),
+        Err(_) => p.to_string_lossy().into_owned(),
+    }
+}
+
+/// `p`, or `<stem>-2.<ext>`, `-3` … when that name is taken.
+pub fn unused(p: &Path) -> PathBuf {
+    if !p.exists() {
+        return p.to_path_buf();
+    }
+    let part = |s: Option<&std::ffi::OsStr>| s.map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let (stem, ext) = (part(p.file_stem()), part(p.extension()));
+    (2..).map(|n| p.with_file_name(format!("{stem}-{n}.{ext}"))).find(|c| !c.exists()).unwrap_or_else(|| p.to_path_buf())
+}
+
 /// `screenshot-YYYY-MM-DD_HH-MM-SS.png`, with `-2`, `-3` … on collision.
 pub fn timestamped(dir: &Path, prefix: &str, ext: &str, now: DateTime<Local>) -> PathBuf {
     let stem = format!("{prefix}{}", now.format(TIMESTAMP_FMT));

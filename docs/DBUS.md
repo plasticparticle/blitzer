@@ -53,6 +53,9 @@ busctl --user call org.omarchy.Blitzer /org/omarchy/Blitzer \
   org.omarchy.Blitzer.Capture Capture 'a{sv}' 2 mode s region copy b true
 ```
 
+With `edit` but without `save`, the capture is not kept: `path` is a temporary
+file that blitzer's editor deletes on close, and `saved` in the result is false.
+
 ## org.omarchy.Blitzer.Record
 
 | Member | Signature | Notes |

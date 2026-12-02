@@ -100,7 +100,7 @@ Press the same recording binding again to stop a recording.
 ### The editor
 
 **Opening it.** Click the "Geblitzt." notification, run `blitzer edit` for
-the last capture, or add `"edit"` to `capture.actions` in the config so that
+the last capture, or switch on "Open the editor" in its settings so that
 every capture opens it. The window opens at the size of the screenshot,
 tall enough to show every tool's settings and never larger than the screen,
 and floats above your other windows while you edit.
@@ -133,6 +133,13 @@ a background box (`T`), text bubble (`U`), auto-numbered step (`S`), blur
 selected, the settings for the next shape of the active tool. What you set
 there becomes that tool's default and is remembered.
 
+**Settings** (`Ctrl+,`, or the menu) decide what `PRINT` does with each
+screenshot: save it, copy it, open it in the editor, and which folder it is
+saved in. With saving off, the editor holds the only copy: `Ctrl+S` keeps the
+screenshot and its annotations, `Ctrl+E` or `Enter` the finished image, and
+closing the editor without saving discards it. `SUPER+SHIFT+PRINT` always
+copies to the clipboard only, whatever the settings say.
+
 **Colours.** Each colour row has swatches; the selected one is ringed and
 ticked. The `⋯` button switches the palette: Default (your `editor.colors`,
 red first), My colors, Omarchy theme, Catppuccin Mocha, Dracula, Nord,
@@ -152,6 +159,7 @@ flattens them into a new PNG.
 
 ```sh
 blitzer capture region              # select, save, copy, notify
+blitzer capture region --no-save    # clipboard only: no file, no editor
 blitzer capture window --edit       # active window, straight into the editor
 blitzer record start region --audio both
 blitzer record stop
@@ -188,6 +196,9 @@ TOML at `~/.config/blitzer/config.toml`; `blitzer config init` writes the
 commented defaults. Worth knowing:
 
 - `capture.actions`: what a capture does, e.g. `["save", "copy", "notify", "edit"]`.
+  The editor's settings switch `save`, `copy` and `edit` here, and set
+  `paths.screenshots`. With `edit` but not `save`, other editors than
+  blitzer's are still given a saved file.
 - `editor.colors`: the Default swatch palette. The first entry is the colour
   new tools draw with; `theme:accent` and other `theme:` names resolve
   through the active theme.

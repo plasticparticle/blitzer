@@ -396,6 +396,23 @@ pub struct EditorState {
     pub editing: Option<TextEdit>,
     /// Which swatch palette is shown, and the user's own colours.
     pub swatch_sets: crate::swatches::Swatches,
+    /// The capture has not been saved: `source_png` is temporary.
+    pub draft: Option<Draft>,
+}
+
+/// An unsaved capture. Its file is deleted when the editor closes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Draft {
+    /// Where saving puts the screenshot.
+    target: PathBuf,
+    /// The PNG already exported, which exporting again replaces.
+    exported: Option<PathBuf>,
+}
+
+impl Draft {
+    pub fn new(target: PathBuf) -> Self {
+        Draft { target, exported: None }
+    }
 }
 
 /// In-place typing into a text or bubble layer.
@@ -440,11 +457,15 @@ impl EditorState {
             coalesce: None,
             editing: None,
             swatch_sets: crate::swatches::Swatches::load(),
+            draft: None,
         })
     }
 
     /// Window title: file name plus a dirty marker.
     pub fn title(&self) -> String {
+        if self.draft.is_some() {
+            return if self.dirty { "Unsaved screenshot •".into() } else { "Unsaved screenshot".into() };
+        }
         let name = self.source_png.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "blitzer".into());
         if self.dirty {
             format!("{name} •")
@@ -905,6 +926,7 @@ impl EditorState {
 
     /// Writes the `.blitz` sidecar and links it in the history database.
     pub fn save(&mut self) -> Result<()> {
+        self.keep_draft()?;
         self.doc.save(&self.blitz_path).with_context(|| format!("cannot write {}", self.blitz_path.display()))?;
         self.dirty = false;
         if let Ok(db) = blitzer_core::history::HistoryDb::open_default() {
@@ -914,6 +936,50 @@ impl EditorState {
             }
         }
         Ok(())
+    }
+
+    /// Moves an unsaved capture to where screenshots are kept.
+    fn keep_draft(&mut self) -> Result<()> {
+        let Some(draft) = &self.draft else { return Ok(()) };
+        let target = new_file(&draft.target)?;
+        std::fs::copy(&self.source_png, &target).with_context(|| format!("cannot write {}", target.display()))?;
+        let _ = std::fs::remove_file(&self.source_png);
+        self.doc.source.path = target.file_name().map(PathBuf::from).unwrap_or_else(|| target.clone());
+        self.blitz_path = blitzer_core::paths::blitz_sidecar(&target);
+        self.source_png = target;
+        self.draft = None;
+        self.add_to_history(&self.source_png, self.source.width(), self.source.height());
+        Ok(())
+    }
+
+    /// Deletes an unsaved capture's temporary file.
+    pub fn drop_draft(&mut self) {
+        if self.draft.take().is_some() {
+            let _ = std::fs::remove_file(&self.source_png);
+        }
+    }
+
+    /// Screenshots are kept in `dir` from now on.
+    pub fn set_screenshot_dir(&mut self, dir: Option<PathBuf>) {
+        self.config.paths.screenshots = dir;
+        if let Some(draft) = &mut self.draft {
+            if let Some(name) = draft.target.file_name() {
+                draft.target = blitzer_core::paths::screenshot_dir(self.config.paths.screenshots.as_deref()).join(name);
+            }
+        }
+    }
+
+    /// Best effort: the history is a convenience, not the source of truth.
+    fn add_to_history(&self, path: &Path, width: u32, height: u32) {
+        let h = &self.config.history;
+        if !h.enabled {
+            return;
+        }
+        if let Ok(db) = blitzer_core::history::HistoryDb::open_default() {
+            let entry = blitzer_core::history::NewEntry { path: path.to_path_buf(), kind: "image".into(), width, height, ..Default::default() };
+            let _ = db.add(&entry, h.thumbnails, h.thumb_size);
+            let _ = db.prune(h.max_entries);
+        }
     }
 
     /// Effective export mode (`--compat` forces overwrite).
@@ -928,16 +994,48 @@ impl EditorState {
     /// Exports the flattened PNG per `editor.export_mode`; returns the file
     /// written. Copies to the clipboard when `editor.copy_on_export` is set and
     /// sends the "Geblitzt." notification.
+    ///
+    /// Exporting an unsaved capture saves the flattened image as the
+    /// screenshot itself, and nothing else.
     pub fn export(&mut self) -> Result<PathBuf> {
+        if self.draft.is_some() {
+            let out = self.export_draft()?;
+            self.announce_export(&out)?;
+            return Ok(out);
+        }
         let out = if self.export_mode() == "overwrite" { self.prepare_overwrite()? } else { annotated_path(&self.source_png) };
         let pm = self.render_full()?;
         pm.save_png(&out).map_err(|e| anyhow!("cannot write {}: {e}", out.display()))?;
+        self.announce_export(&out)?;
+        Ok(out)
+    }
+
+    fn export_draft(&mut self) -> Result<PathBuf> {
+        let Some(draft) = &self.draft else { return Err(anyhow!("not a draft")) };
+        let again = draft.exported.clone();
+        let out = match &again {
+            Some(p) => p.clone(),
+            None => new_file(&draft.target)?,
+        };
+        let pm = self.render_full()?;
+        pm.save_png(&out).map_err(|e| anyhow!("cannot write {}: {e}", out.display()))?;
+        if again.is_none() {
+            self.add_to_history(&out, pm.width(), pm.height());
+        }
+        if let Some(draft) = &mut self.draft {
+            draft.exported = Some(out.clone());
+        }
+        self.dirty = false;
+        Ok(out)
+    }
+
+    fn announce_export(&self, out: &Path) -> Result<()> {
         if self.config.editor.copy_on_export {
-            blitzer_core::clipboard::copy_file(&out, "image/png").map_err(|e| anyhow!("clipboard: {e}"))?;
+            blitzer_core::clipboard::copy_file(out, "image/png").map_err(|e| anyhow!("clipboard: {e}"))?;
         }
         let name = out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        blitzer_core::notify::notify(blitzer_core::NOTIFY_CAPTURED, Some(&name), Some(&out));
-        Ok(out)
+        blitzer_core::notify::notify(blitzer_core::NOTIFY_CAPTURED, Some(&name), Some(out));
+        Ok(())
     }
 
     /// Overwrite mode: keeps the pristine pixels as `<stem>.source.png`, points
@@ -1044,6 +1142,14 @@ fn prepare_for_ocr(pm: &mut Pixmap) {
     }
 }
 
+/// A free file name at `target`, in a directory that exists.
+fn new_file(target: &Path) -> Result<PathBuf> {
+    if let Some(dir) = target.parent() {
+        blitzer_core::paths::ensure_dir(dir).map_err(|e| anyhow!("{e}"))?;
+    }
+    Ok(blitzer_core::paths::unused(target))
+}
+
 /// `<stem>-annotated.png` next to the source.
 pub fn annotated_path(source: &Path) -> PathBuf {
     let stem = source.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "screenshot".into());
@@ -1083,6 +1189,58 @@ mod tests {
         let mut st = EditorState::new(opened, Config::default(), Palette::default(), false).unwrap();
         st.templates = Templates::defaults(Color::rgb(255, 0, 0), 4.0, "sans-serif", 12.0);
         (dir, st)
+    }
+
+    /// A draft in a temp dir, with history off so the real one is not touched.
+    fn draft() -> (tempfile::TempDir, EditorState, PathBuf) {
+        let (dir, mut st) = state();
+        st.config.history.enabled = false;
+        let target = dir.path().join("shots/screenshot-1.png");
+        st.draft = Some(Draft::new(target.clone()));
+        (dir, st, target)
+    }
+
+    #[test]
+    fn an_unsaved_capture_is_gone_when_the_editor_closes() {
+        let (_dir, mut st, target) = draft();
+        assert_eq!(st.title(), "Unsaved screenshot");
+        let temp = st.source_png.clone();
+        st.drop_draft();
+        assert!(!temp.exists() && !target.exists());
+        // A saved one stays.
+        let (_dir, mut st) = state();
+        st.drop_draft();
+        assert!(st.source_png.exists());
+    }
+
+    #[test]
+    fn saving_an_unsaved_capture_keeps_it_in_the_screenshot_folder() {
+        let (_dir, mut st, target) = draft();
+        let temp = st.source_png.clone();
+        // Never over an existing file.
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, "mine").unwrap();
+        st.save().unwrap();
+        let kept = target.with_file_name("screenshot-1-2.png");
+        assert_eq!(st.source_png, kept);
+        assert!(!temp.exists());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "mine");
+        // The project opens again, and closing deletes nothing.
+        assert_eq!(open_document(&kept.with_extension("blitz")).unwrap().source_png, kept);
+        st.drop_draft();
+        assert!(kept.exists());
+    }
+
+    #[test]
+    fn exporting_an_unsaved_capture_writes_one_image() {
+        let (_dir, mut st, target) = draft();
+        st.dirty = true;
+        assert_eq!(st.export_draft().unwrap(), target);
+        assert!(!st.dirty, "nothing left to ask about on close");
+        assert_eq!(st.export_draft().unwrap(), target, "exporting again replaces it");
+        st.drop_draft();
+        let files: Vec<_> = std::fs::read_dir(target.parent().unwrap()).unwrap().collect();
+        assert_eq!(files.len(), 1);
     }
 
     #[test]
