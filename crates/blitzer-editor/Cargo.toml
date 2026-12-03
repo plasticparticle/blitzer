@@ -15,7 +15,7 @@ anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 blitzer-annotate = { path = "../blitzer-annotate" }
 blitzer-core = { path = "../blitzer-core", features = ["ocr"] }
-tiny-skia = "0.11"
+tiny-skia = "0.12"
 gtk4 = { version = "0.9", features = ["v4_12"] }
 libadwaita = { version = "0.7", features = ["v1_4"] }
 serde = { version = "1", features = ["derive"] }
