@@ -40,7 +40,7 @@ png = "0.17"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "pnm", "gif"] }
 sha2 = "0.11"
 hex = "0.4"
-dirs = "5"
+dirs = "7"
 libc = "0.2"
 regex = "1"
 fontdb = "0.16"
